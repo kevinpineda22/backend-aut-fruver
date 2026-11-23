@@ -9,6 +9,17 @@ const motivosCompra = new Set([
   "Inventario fantasma en el acopio PV009: las existencias registradas no están disponibles físicamente.",
 ]);
 
+/* Motivos de una diferencia en el recibo. El recibo es a ciegas: el motivo se
+   pide en el resumen, cuando ya se ve la diferencia, nunca al capturar. */
+export const MOTIVOS_RECIBO = [
+  "Faltante del proveedor",
+  "Producto rechazado por calidad",
+  "Entrega parcial: el resto llega en otro recibo",
+  "Exceso enviado por el proveedor",
+  "Diferencia de peso o de empaque",
+  "Otro",
+];
+
 export function leerEntrega(valor) {
   if (typeof valor !== "string" || !fechaValida(valor)
     || new Date(`${valor}T00:00:00Z`).toISOString().slice(0, 10) !== valor) fallar("La fecha de entrega no es válida.");
@@ -19,8 +30,23 @@ export function leerAccion(body) {
   if (!body || !uuid(body.solicitud) || !Number.isSafeInteger(body.version) || body.version < 0) {
     fallar("Recargue la operación: faltan su identificador o versión.");
   }
-  if (!["abrir", "pedidos", "compra", "compras", "recibo", "recibo_ciego", "despacho", "despachos", "ajuste", "costo"].includes(body.tipo)) fallar("La operación no es válida.");
+  if (!["abrir", "pedidos", "compra", "compras", "recibo", "recibo_ciego", "recibo_novedades", "despacho", "despachos", "ajuste", "costo"].includes(body.tipo)) fallar("La operación no es válida.");
   const a = { solicitud: body.solicitud, version: body.version, tipo: body.tipo };
+  if (a.tipo === "recibo_novedades") {
+    if (typeof body.nit !== "string" || !body.nit.trim() || body.nit.length > 100) fallar("Seleccione el proveedor del recibo.");
+    if (!Array.isArray(body.lineas) || !body.lineas.length || body.lineas.length > 500) fallar("Indique el motivo de al menos un producto.");
+    a.nit = body.nit.trim();
+    a.lineas = body.lineas.map((l) => {
+      if (typeof l?.item !== "string" || !l.item.trim() || l.item.length > 100) fallar("Seleccione el producto del motivo.");
+      if (!MOTIVOS_RECIBO.includes(l.motivo)) fallar("Seleccione un motivo de la lista.");
+      if (l.observacion != null && (typeof l.observacion !== "string" || l.observacion.length > 500)) fallar("La observación admite hasta 500 caracteres.");
+      const observacion = l.observacion?.trim() || "";
+      if (l.motivo === "Otro" && !observacion) fallar("Explique el motivo cuando elige «Otro».");
+      return { item: l.item.trim(), motivo: l.motivo, observacion };
+    });
+    if (new Set(a.lineas.map((l) => l.item)).size !== a.lineas.length) fallar("Hay productos repetidos en los motivos.");
+    return a;
+  }
   if (a.tipo === "despachos") {
     if (typeof body.bodega !== "string" || !body.bodega.trim() || body.bodega.length > 100) fallar("Seleccione una sede válida.");
     if (body.motivo != null && (typeof body.motivo !== "string" || body.motivo.length > 2000)) fallar("El motivo no es válido.");
@@ -154,6 +180,69 @@ export function aplicarReciboCiego(estado, lineas, nit) {
     motivo: `Recibo a ciegas del proveedor ${proveedor.proveedor} (NIT ${nit}).` } };
 }
 
+/** (nit, item) con recibos del proveedor y diferencia contra lo que se le compró. */
+function diferenciasRecibo(estado) {
+  const nits = new Set(estado.recibos.map((r) => r.nit
+    ?? estado.compras.find((c) => c.id === r.compraId)?.nit).filter(Boolean));
+  return [...nits].flatMap((nit) => resumenRecibo(estado, [], nit)
+    .filter((p) => p.recibido > 0 && diferente(p.recibido, p.comprado)));
+}
+
+/** Motivos de las diferencias del recibo. El último motivo de un (nit, item) reemplaza al anterior; el evento guarda ambos. */
+export function aplicarNovedadesRecibo(estado, accion, usuario) {
+  const nuevo = structuredClone(estado);
+  nuevo.novedadesRecibo = nuevo.novedadesRecibo || [];
+  const proveedor = nuevo.compras.find((c) => c.nit === accion.nit)?.proveedor;
+  if (!proveedor) fallar("El proveedor no tiene compras en esta entrega.");
+  const antes = [];
+  const despues = [];
+  for (const l of accion.lineas) {
+    if (!nuevo.compras.some((c) => c.nit === accion.nit && c.item === l.item)) fallar("Al proveedor no se le compró uno de los productos.");
+    const previa = nuevo.novedadesRecibo.findIndex((n) => n.nit === accion.nit && n.item === l.item);
+    if (previa >= 0) antes.push(nuevo.novedadesRecibo.splice(previa, 1)[0]);
+    const fila = { id: accion.solicitud, nit: accion.nit, proveedor, item: l.item, motivo: l.motivo,
+      observacion: l.observacion, usuario };
+    nuevo.novedadesRecibo.push(fila);
+    despues.push(fila);
+  }
+  return { estado: nuevo, evento: { antes: antes.length ? antes : null, despues, alertas: alertasEstado(nuevo),
+    nit: accion.nit, proveedor,
+    motivo: accion.lineas.map((l) => `${l.item}: ${l.motivo}${l.observacion ? ` (${l.observacion})` : ""}`).join("\n") } };
+}
+
+/**
+ * Auditoría (revisar facturas): por proveedor y producto, lo comprado, lo recibido,
+ * el costo de cada compra y el motivo de la diferencia. Sin cantidades editables.
+ */
+export function facturasProveedores(estado) {
+  const novedades = estado.novedadesRecibo || [];
+  const proveedores = new Map();
+  for (const c of estado.compras.filter((c) => c.cantidad > 0)) {
+    if (!proveedores.has(c.nit)) proveedores.set(c.nit, { nit: c.nit, proveedor: c.proveedor, lineas: new Map() });
+    const lineas = proveedores.get(c.nit).lineas;
+    if (!lineas.has(c.item)) lineas.set(c.item, []);
+    lineas.get(c.item).push({ id: c.id, cantidad: c.cantidad, costo: c.costo });
+  }
+  return [...proveedores.values()].map(({ nit, proveedor, lineas }) => {
+    const resumen = resumenRecibo(estado, [], nit);
+    const filas = [...lineas.entries()].map(([item, compras]) => {
+      const p = resumen.find((r) => r.item === item);
+      const conCosto = compras.every((c) => c.costo != null);
+      const valorComprado = conCosto ? redondear(compras.reduce((s, c) => s + c.costo * c.cantidad, 0)) : null;
+      const costoPromedio = conCosto && p.comprado > 0 ? valorComprado / p.comprado : null;
+      const novedad = novedades.find((n) => n.nit === nit && n.item === item);
+      return { item, descripcion: p.descripcion, um: p.um, compras, comprado: p.comprado, recibido: p.recibido,
+        diferencia: p.diferencia, valorComprado,
+        valorRecibido: costoPromedio == null ? null : redondear(costoPromedio * p.recibido),
+        novedad: novedad ? { motivo: novedad.motivo, observacion: novedad.observacion, usuario: novedad.usuario } : null };
+    });
+    const total = (campo) => filas.some((f) => f[campo] == null) ? null : redondear(filas.reduce((s, f) => s + f[campo], 0));
+    return { nit, proveedor, lineas: filas, valorComprado: total("valorComprado"), valorRecibido: total("valorRecibido"),
+      costosPendientes: filas.filter((f) => f.valorComprado == null).length,
+      sinMotivo: filas.filter((f) => f.recibido > 0 && diferente(f.recibido, f.comprado) && !f.novedad).length };
+  }).sort((a, b) => a.proveedor.localeCompare(b.proveedor, "es", { sensitivity: "base" }));
+}
+
 export function reporteDespacho(estado, bodega = null, lineas = []) {
   const totales = new Map(estado.base.items.map((p) => [p.item, {
     comprado: suma(estado.compras, (c) => c.item === p.item),
@@ -222,6 +311,13 @@ export function alertasEstado(estado) {
       alertas.push(aviso("RECIBO_DIFERENTE", c.item, c.cantidad, recibido, { compraId: c.id }));
     }
     if (c.costo == null && c.cantidad > 0) alertas.push({ codigo: "COSTO_PENDIENTE", item: c.item, compraId: c.id });
+  }
+  // Diferencia de recibo sin motivo: no bloquea (el recibo ya está guardado), pero queda a la vista.
+  const novedades = estado.novedadesRecibo || [];
+  for (const p of diferenciasRecibo(estado)) {
+    if (!novedades.some((n) => n.nit === p.nit && n.item === p.item)) {
+      alertas.push(aviso("RECIBO_SIN_MOTIVO", p.item, p.comprado, p.recibido, { nit: p.nit, proveedor: p.proveedor }));
+    }
   }
   return alertas;
 }

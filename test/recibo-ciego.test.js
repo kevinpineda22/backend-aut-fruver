@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { leerAccion, aplicarReciboCiego, vistaRecibo } from "../src/operaciones/reglas.js";
+import { aplicarReciboCiego, leerAccion, vistaRecibo } from "../src/operaciones/reglas.js";
+
+/* Contrato vigente del recibo a ciegas: UN proveedor por recibo (`nit` arriba,
+   no por línea). El test anterior probaba el contrato de líneas con `nit` propio. */
 
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
@@ -18,57 +21,40 @@ const estado = () => ({
   despachos: [],
 });
 
-const accion = (lineas) => leerAccion({ solicitud: id(100), version: 1, tipo: "recibo_ciego", lineas });
+const accion = (nit, lineas) => leerAccion({ solicitud: id(100), version: 1, tipo: "recibo_ciego", nit, lineas });
 
-test("recibo a ciegas sin proveedor sigue funcionando (compatibilidad)", () => {
-  const a = accion([{ solicitud: id(101), item: "10", cantidad: 95 }]);
-  assert.equal(a.lineas[0].nit, undefined);
-  const { estado: nuevo, evento } = aplicarReciboCiego(estado(), a.lineas);
-  assert.deepEqual(nuevo.recibos, [{ id: id(101), item: "10", cantidad: 95 }]);
-  assert.match(evento.motivo, /sin asignación a proveedor/);
+test("el recibo a ciegas exige el proveedor", () => {
+  assert.throws(() => accion(undefined, [{ solicitud: id(101), item: "10", cantidad: 1 }]), /proveedor/);
+  assert.throws(() => accion("  ", [{ solicitud: id(101), item: "10", cantidad: 1 }]), /proveedor/);
 });
 
-test("recibo a ciegas con proveedor guarda el nit", () => {
-  const a = accion([
-    { solicitud: id(101), item: "10", nit: " 900 ", cantidad: 58 },
-    { solicitud: id(102), item: "10", nit: "800", cantidad: 40 },
-  ]);
-  const { estado: nuevo, evento } = aplicarReciboCiego(estado(), a.lineas);
-  assert.deepEqual(nuevo.recibos.map((r) => [r.item, r.nit, r.cantidad]), [["10", "900", 58], ["10", "800", 40]]);
-  assert.match(evento.motivo, /por producto y proveedor/);
+test("guarda el nit del proveedor en cada recibo y resume solo lo de ese proveedor", () => {
+  const a = accion(" 900 ", [{ solicitud: id(101), item: "10", cantidad: 58 }, { solicitud: id(102), item: "20", cantidad: 50 }]);
+  assert.equal(a.nit, "900");
+  const { estado: nuevo, evento } = aplicarReciboCiego(estado(), a.lineas, a.nit);
+  assert.deepEqual(nuevo.recibos.map((r) => [r.item, r.nit, r.cantidad]), [["10", "900", 58], ["20", "900", 50]]);
+  const tomate = evento.resumen.find((p) => p.item === "10");
+  assert.deepEqual([tomate.comprado, tomate.recibido, tomate.diferencia], [60, 58, -2]);
 });
 
-test("el mismo producto con dos proveedores no es repetido; con el mismo proveedor sí", () => {
-  assert.doesNotThrow(() => accion([
-    { solicitud: id(101), item: "10", nit: "900", cantidad: 1 },
-    { solicitud: id(102), item: "10", nit: "800", cantidad: 1 },
-  ]));
-  assert.throws(() => accion([
-    { solicitud: id(101), item: "10", nit: "900", cantidad: 1 },
-    { solicitud: id(102), item: "10", nit: "900", cantidad: 1 },
-  ]), /repetidos/);
-  assert.throws(() => accion([
+test("un producto repetido en el mismo recibo se rechaza", () => {
+  assert.throws(() => accion("900", [
     { solicitud: id(101), item: "10", cantidad: 1 },
     { solicitud: id(102), item: "10", cantidad: 1 },
   ]), /repetidos/);
 });
 
-test("rechaza un proveedor al que no se le compró ese producto", () => {
-  const a = accion([{ solicitud: id(101), item: "20", nit: "800", cantidad: 10 }]);
-  assert.throws(() => aplicarReciboCiego(estado(), a.lineas), /no se le compró/);
+test("rechaza un producto que no se le compró a ese proveedor", () => {
+  const a = accion("800", [{ solicitud: id(101), item: "20", cantidad: 10 }]);
+  assert.throws(() => aplicarReciboCiego(estado(), a.lineas, a.nit), /disponible para recibir de este proveedor/);
 });
 
-test("la vista del recibo lista proveedores por producto, sin cantidades", () => {
-  const e = estado();
-  e.recibos.push({ id: id(50), compraId: id(3), cantidad: 49 }, { id: id(51), item: "10", nit: "800", cantidad: 40 },
-    { id: id(52), item: "10", cantidad: 5 });
-  const v = vistaRecibo(e);
-  const tomate = v.base.items.find((p) => p.item === "10");
-  assert.deepEqual(tomate.proveedores, [{ nit: "900", nombre: "Agro A" }, { nit: "800", nombre: "Agro B" }]);
-  assert.ok(!JSON.stringify(v.base).includes("cantidad"), "el recibo a ciegas no puede mostrar lo comprado");
-  assert.deepEqual(v.recibos, [
-    { id: id(50), item: "20", cantidad: 49, nit: "900" },
-    { id: id(51), item: "10", cantidad: 40, nit: "800" },
-    { id: id(52), item: "10", cantidad: 5 },
+test("la vista del recibo lista proveedores y productos, sin cantidades compradas", () => {
+  const v = vistaRecibo(estado());
+  assert.deepEqual(v.proveedores, [
+    { nit: "900", nombre: "Agro A", items: ["10", "20"] },
+    { nit: "800", nombre: "Agro B", items: ["10"] },
   ]);
+  assert.ok(!JSON.stringify(v.base).includes("comprar"), "el recibo a ciegas no puede mostrar lo comprado");
+  assert.ok(!JSON.stringify(v).includes("costo"));
 });

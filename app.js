@@ -32,6 +32,7 @@ import { rutasEnvio, rutasSeguimiento } from "./src/envios/rutas.js";
 import { manejadorCompra, manejadorSugerido } from "./src/pedidos/rutas.js";
 import { crearClienteInventario } from "./src/siesa/inventario.js";
 import { rutasProveedores } from "./src/proveedores/rutas.js";
+import { crearAlmacenProveedores, crearClienteProveedoresSiesa } from "./src/proveedores/siesa.js";
 import { crearClientePrecios } from "./src/precios/connekta.js";
 import { crearAlmacenPrecios } from "./src/precios/copia.js";
 import { LISTAS_PRECIO } from "./src/sedes.js";
@@ -52,6 +53,8 @@ export const RUTAS = {
   precios: `${RUTA_MODULO}/precios`,
   recibo: `${RUTA_MODULO}/recibo`,
   despacho: `${RUTA_MODULO}/despacho`,
+  // Revisa facturas y el consolidado de despacho; corrige costos, nunca cantidades (operaciones/rutas.js).
+  auditoria: `${RUTA_MODULO}/auditoria`,
 };
 
 const allowedOrigins = origenesPermitidos(process.env.FRUVER_ALLOWED_ORIGINS);
@@ -70,6 +73,8 @@ const precios = crearClientePrecios({
   almacen: crearAlmacenPrecios({ supabase }),
   listas: Object.values(LISTAS_PRECIO),
 });
+// Proveedores: SIESA manda (Contabilidad los crea allá). Misma idea de copia que precios.
+const proveedoresSiesa = crearClienteProveedoresSiesa({ almacen: crearAlmacenProveedores({ supabase }) });
 
 console.log(`[auth] FRUVER_AUTH=${modo}`);
 
@@ -106,6 +111,7 @@ app.get("/", (_request, response) => {
       postgres: postgresConfigurado,
       siesa: inventario.configurado,
       precios: precios.configurado,
+      proveedores: proveedoresSiesa.configurado,
       sesion: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY),
       pedidos: supabase.configurado,
       cors: allowedOrigins.length > 0,
@@ -157,12 +163,13 @@ app.get("/api/fruver/cron/foto-sugerido", cronAutorizado(), manejadorFotoSugerid
 // Precios: etiquetas de góndola con el precio vigente de SIESA y la ubicación en la tienda.
 app.use("/api/fruver/precios", acceso(RUTAS.precios), rutasPrecios({ precios, pool, supabase }));
 
-// Los contactos personales y su CRUD siempre requieren sesión y permiso.
+// Proveedores: SIESA manda; acá solo se agrega portafolio, contactos y ubicación.
+// Hay contactos personales: siempre con sesión y permiso.
 app.use("/api/fruver/proveedores",
   requiereModulo(RUTAS.proveedores, { modo: "enforce", resolverAcceso }),
-  rutasProveedores({ supabase, pool }));
+  rutasProveedores({ supabase, pool, proveedoresSiesa }));
 
-for (const seccion of ["compra", "recibo", "despacho", "seguimiento"]) {
+for (const seccion of ["compra", "recibo", "despacho", "seguimiento", "auditoria"]) {
   app.use(`/api/fruver/operaciones/${seccion}`,
     requiereModulo(RUTAS[seccion], { modo: "enforce", resolverAcceso }),
     (req, _res, next) => { req.fruverSeccion = seccion; next(); },

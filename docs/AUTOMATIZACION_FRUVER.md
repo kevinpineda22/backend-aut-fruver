@@ -105,6 +105,37 @@ Reglas:
 
 Primera medición (18 nov 2026): 2 entregas, 5 renglones, 58 % de cumplimiento — el 12 nov solo se registró el recibo de la papa. Con tan pocas operaciones el número todavía no dice nada de los proveedores.
 
+### 2.6 Proveedores — SIESA manda (2026-11-23)
+
+Antes era un directorio propio con alta y baja. Ahora **los proveedores los crea Contabilidad en SIESA**; Fruver no crea ni borra.
+
+| Dato | Quién lo pone | Dónde vive |
+|---|---|---|
+| NIT, razón social, sucursales | Contabilidad, en SIESA | Consulta Connekta `merkahorro_terceros_dev_cotiz` (override: `FRUVER_PROVEEDORES_CONSULTA`) |
+| Portafolio, contacto principal, contactos adicionales | Adolfo (admin Fruver) | `proveedores_fruver` (RPC de siempre: `fruver_guardar_proveedor_con_contactos`) |
+| Dirección o local | Adolfo | `fruver_proveedores_ubicacion` (`sql/006`) |
+
+- **Lectura de SIESA**: ~3.640 NIT en 4 páginas de 1.000. Se agrupa por NIT (prefiere `IdCia` 1) y se guarda copia en `fruver_proveedores_siesa_copia` (12 h). Si Connekta falla, se usa la copia y la pantalla lo dice; sin copia, 503.
+- **«Actualizar desde SIESA»** (`POST /api/fruver/proveedores/siesa/actualizar`): para ver un proveedor que Contabilidad acaba de crear. Abrir la ficha de un NIT desconocido también fuerza una lectura.
+- **Guardar** exige que el NIT esté en SIESA (si no, 409; si SIESA no responde, 503). La razón social y el nombre comercial se pisan con los de SIESA: el payload del front **no lleva identidad**.
+- **Un proveedor sin portafolio** puede guardar solo su dirección o local.
+- `POST /` y `DELETE /:nit` responden 405 con el motivo.
+- Medido (2026-11-23): de los 33 proveedores con portafolio, 31 están en SIESA.
+
+### 2.7 Motivos en el recibo y Auditoría (2026-11-23)
+
+**Motivos en el recibo.** El recibo es a ciegas: el motivo NO se pide al capturar (revelaría lo comprado). Se pide en el resumen, para cada producto **recibido** con diferencia contra lo comprado a ese proveedor. Acción `recibo_novedades` (sección Recibo): `{ nit, lineas: [{ item, motivo, observacion }] }`.
+- Motivos (`MOTIVOS_RECIBO`, gemelo en el front `operacionesVista.js`): Faltante del proveedor · Producto rechazado por calidad · Entrega parcial: el resto llega en otro recibo · Exceso enviado por el proveedor · Diferencia de peso o de empaque · Otro (exige observación).
+- Se guardan en `estado.novedadesRecibo`; el último motivo de un (proveedor, producto) reemplaza al anterior y el evento guarda ambos.
+- Diferencia sin motivo = alerta `RECIBO_SIN_MOTIVO` (no bloquea: el recibo ya quedó guardado). Se ve en Seguimiento y en Auditoría.
+
+**Auditoría** (`/automatizacion-fruver/auditoria`, siempre `enforce`). Para Viviana: revisa facturas y el consolidado de despacho, y es quien sube la información a SIESA.
+- `GET /api/fruver/operaciones/auditoria?entrega` → la operación + `facturas` (por proveedor y producto: comprado, recibido, diferencia, motivo, costo de cada compra, valor comprado y valor recibido) + `reporteDespacho`.
+- **Corrige costos, nunca cantidades.** Puede registrar `costo`; un `ajuste` desde Auditoría responde 403 («Auditoría puede corregir costos, no cantidades»). La regla está en el backend (`seccionesDeAccion`, `operaciones/rutas.js`), no solo en la pantalla.
+- El motivo del costo lo arma la pantalla con el N.º de factura y el valor anterior.
+- La pantalla rechaza «2.150»: en una factura son $2.150, pero el parser lo leería como 2,15.
+- Valor con costo pendiente = «Pendiente», nunca un número inventado. Los 2 que no (`1036640587` «MACHETICO DEL WEY» y `1111` «pruebas de platano») se ven con la marca «No está en SIESA» y no se pueden editar.
+
 ---
 
 ## 3. Cómo se calcula el sugerido
@@ -181,6 +212,7 @@ Tablas en el Supabase de la intranet (`sql/002_pedidos_enviados.sql`):
 | Compra consolidada — `/automatizacion-fruver/pedidos` | Compra. |
 | Seguimiento del sugerido — `/automatizacion-fruver/seguimiento` | Seguimiento. |
 | Asertividad del sugerido — `/automatizacion-fruver/asertividad` | Asertividad. |
+| Auditoría de facturas Fruver — `/automatizacion-fruver/auditoria` | Auditoría (Viviana). Corrige costos, no cantidades. **Siempre exige sesión.** |
 | Cumplimiento de proveedores Fruver — `/automatizacion-fruver/cumplimiento` | Cumplimiento. **Siempre exige sesión** (como Operaciones), aunque `FRUVER_AUTH` esté en `report`. |
 
 - El **admin no tiene pase directo**: también hay que asignarle la ruta.
@@ -205,8 +237,36 @@ Tablas en el Supabase de la intranet (`sql/002_pedidos_enviados.sql`):
 | Líder contra sistema, contra la venta real | Asertividad mide el pronóstico del sistema. Falta comparar lo que PIDIÓ el líder con lo que se vendió: ¿quién acertó más? |
 | Correr `sql/005_fotos_sugerido.sql` y poner `CRON_SECRET` en Vercel | Sin las dos, la foto diaria del sugerido no se guarda. Cada día sin foto es un dato perdido para siempre. |
 | Sección "Sugerido contra comprado" | Con unas semanas de fotos: lo que recomendó el sistema contra la compra real de SIESA y la venta real, por producto. |
+| **Entrada de almacén a SIESA desde el recibo (para Kevin)** | Ver §6.1. Hoy la entrada YA existe y es manual: automatizarla sin acordarlo duplica el inventario. |
+| Correr `sql/006_proveedores_siesa.sql` antes del deploy | Sin ella, la ficha abre con aviso pero no guarda dirección ni local, y no hay copia de SIESA de respaldo. |
+| Compra todavía acepta NIT que no están en SIESA | Proveedores ya no los deja editar, pero Operaciones/Compra no lo valida. |
+| Teléfono y dirección desde SIESA | La consulta de Connekta no los trae. Si Johan le agrega columnas (`telefono`, `direccion`, `contacto`, `correo`), la ficha ya los muestra. |
 | Proveedor en el front del recibo a ciegas | El backend ya lo acepta (§4). Sin él, un producto comprado a dos proveedores y recibido a ciegas no se puede medir en Cumplimiento. |
 | Costo en la compra | Casi todas las compras quedan con costo pendiente; Cumplimiento pondera con el último costo de SIESA. |
+
+### 6.1 Entrada de almacén a SIESA desde el recibo — pendiente para Kevin
+
+Pedido (punto 2): «la entrada de almacén a SIESA se hace en recibo, no en compra». **No se implementó** porque es una decisión de proceso que nadie del equipo de desarrollo puede tomar sola.
+
+**Cómo entra hoy (medido el 2026-11-23 en `merkahorro_siesa.compras`, 30 días, ítems fruver):**
+
+| Qué | Dato |
+|---|---|
+| Documento | **CEA** «ENTRADAS DE ALMACEN» (120 doctos, 10 proveedores) y **DSE** «DOCTO ENTRADAS DE ALMACEN OTRAS COMPRAS» (62 doctos, 1 proveedor) |
+| Bodega / C.O. | **PV009** (centro de acopio), C.O. 001 o 009. Villahermosa (00201, C.O. 002) compra por su cuenta |
+| Orden de compra | Ninguna (0 de 182 con `docto_orden`) |
+| Referencia | N.º de factura electrónica en `docto_referencia` («FE 36661») |
+| Quién | Digita casi todo **ximena.cataño** (124 doctos); aprueba **leidy.berrio** |
+
+**El riesgo:** la entrada YA se hace a mano. Si el sistema la crea y la CEA manual sigue, el inventario entra **dos veces** (es lo que pasó en Traslados con la CTE; ver backend-traslado `sql/034`).
+
+**Lo que hay que resolver antes de escribir código:**
+1. Con Contabilidad: ¿el sistema reemplaza la CEA manual? Si sí, Ximena deja de digitarla (y desde qué fecha).
+2. Quién la dispara. Propuesta: **Viviana desde Auditoría**, porque ya tiene lo que la CEA necesita: cantidades del **recibo**, costo y N.º de **factura** (§2.7).
+3. El conector de Connekta para la CEA (no existe en este backend). Preguntar a quien configuró los de Traslados (252844 / 250295) o crearlo.
+4. Qué pasa con la DSE (proveedores sin factura electrónica).
+
+**Cuando se haga, el patrón de Traslados:** payload guardado con clave idempotente; modo sandbox que arma sin enviar; guard anti-duplicado que busque en SIESA la CEA por `docto_referencia` (N.º de factura) antes de mandar; relectura después de enviar (una «Importación exitosa» no prueba que quedó) y estado `incierto` si no se puede comprobar.
 
 **Limpieza opcional:** las tablas del pedido con QR de la primera versión (`fruver_sedes`, `fruver_pedidos`, …) ya no se usan. `sql/quitar_pedidos_sede.sql` las borra (revisar antes: borra datos). No toca las tablas nuevas.
 

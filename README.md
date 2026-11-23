@@ -19,6 +19,8 @@ Cada sección tiene su permiso (ruta del front). Quien tiene `/automatizacion-fr
 | Seguimiento | Dirección / compras | `/automatizacion-fruver/seguimiento` | `GET /api/fruver/seguimiento?desde&hasta` |
 | Asertividad | Dirección / compras | `/automatizacion-fruver/asertividad` | `GET /api/fruver/asertividad?dias` (7, 14 o 28; por defecto 14) |
 | Cumplimiento | Dirección / compras | `/automatizacion-fruver/cumplimiento` (siempre `enforce`) | `GET /api/fruver/cumplimiento?desde&hasta` (por defecto, 30 días hasta ayer; máx. 92) |
+| Auditoría | Viviana (facturas y despacho) | `/automatizacion-fruver/auditoria` (siempre `enforce`) | `GET /api/fruver/operaciones/auditoria?entrega` (con `facturas` y `reporteDespacho`) · `POST` solo `tipo: "costo"`; un `ajuste` = 403. Recibo registra motivos con `tipo: "recibo_novedades"`. Ver `docs/AUTOMATIZACION_FRUVER.md` §2.7. |
+| Proveedores | Adolfo (admin Fruver) | `/automatizacion-fruver/proveedores` (siempre `enforce`) | `GET /api/fruver/proveedores?buscar&pagina&alcance=fruver\|siesa` · `GET/PUT /api/fruver/proveedores/:nit` · `POST /api/fruver/proveedores/siesa/actualizar`. Crear y borrar = 405: los crea Contabilidad en SIESA. Ver `docs/AUTOMATIZACION_FRUVER.md` §2.6; correr `sql/006` antes del deploy. |
 
 ## Pedido de la sede: cómo funciona
 

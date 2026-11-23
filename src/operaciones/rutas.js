@@ -5,11 +5,14 @@ import { enviosEntre } from "../envios/servicio.js";
 import { aplicarEnvios } from "../envios/reglas.js";
 import { calcularSugerido } from "../pedidos/servicio.js";
 import { leerNit } from "../proveedores/reglas.js";
-import { alertasEstado, aplicarAccion, aplicarCompras, aplicarDespachos, aplicarReciboCiego, baseDeCompra, leerAccion, leerEntrega, productoProveedor, reporteDespacho, vistaRecibo } from "./reglas.js";
+import { alertasEstado, aplicarAccion, aplicarCompras, aplicarDespachos, aplicarNovedadesRecibo, aplicarReciboCiego, baseDeCompra, facturasProveedores, leerAccion, leerEntrega, productoProveedor, reporteDespacho, vistaRecibo } from "./reglas.js";
 
-const permisos = { abrir: "compra", pedidos: "compra", compra: "compra", compras: "compra", costo: "compra", recibo: "recibo", recibo_ciego: "recibo", despacho: "despacho", despachos: "despacho" };
-const permisoAccion = (a) => a.tipo === "ajuste"
-  ? ({ compras: "compra", recibos: "recibo", despachos: "despacho" })[a.coleccion] : permisos[a.tipo];
+/* Qué sección puede registrar cada acción. Auditoría (Viviana) solo corrige
+   COSTOS: un `ajuste` (cantidades) nunca le corresponde, aunque lo intente. */
+const permisos = { abrir: ["compra"], pedidos: ["compra"], compra: ["compra"], compras: ["compra"], costo: ["compra", "auditoria"],
+  recibo: ["recibo"], recibo_ciego: ["recibo"], recibo_novedades: ["recibo"], despacho: ["despacho"], despachos: ["despacho"] };
+export const seccionesDeAccion = (a) => a.tipo === "ajuste"
+  ? [({ compras: "compra", recibos: "recibo", despachos: "despacho" })[a.coleccion]] : permisos[a.tipo] || [];
 const tabla = "fruver_operaciones";
 
 export function rutasOperaciones({ supabase, pool, inventario, calcular = calcularSugerido, leerEnvios = enviosEntre }) {
@@ -32,7 +35,8 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
       return res.json({ ok: true, data: operacion ? { version: operacion.version, estado: vistaRecibo(operacion.estado) } : null });
     }
     res.json({ ok: true, data: operacion ? { ...operacion, alertas: alertasEstado(operacion.estado),
-      ...(req.fruverSeccion === "despacho" && { reporteDespacho: reporteDespacho(operacion.estado) }) } : null });
+      ...(["despacho", "auditoria"].includes(req.fruverSeccion) && { reporteDespacho: reporteDespacho(operacion.estado) }),
+      ...(req.fruverSeccion === "auditoria" && { facturas: facturasProveedores(operacion.estado) }) } : null });
   }));
   router.get("/proveedores", manejar(async (req, res) => {
     if (req.fruverSeccion !== "compra") throw new ErrorPublico("No tiene permiso para consultar portafolios.", 403);
@@ -66,7 +70,10 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
   router.post("/", manejar(async (req, res) => {
     const entrega = leerEntrega(req.body?.entrega);
     const accion = leerAccion(req.body);
-    if (permisoAccion(accion) !== req.fruverSeccion) throw new ErrorPublico("No tiene permiso para esta acción.", 403);
+    if (!seccionesDeAccion(accion).includes(req.fruverSeccion)) {
+      throw new ErrorPublico(req.fruverSeccion === "auditoria" && accion.tipo === "ajuste"
+        ? "Auditoría puede corregir costos, no cantidades. Las cantidades las ajusta Compra, Recibo o Despacho." : "No tiene permiso para esta acción.", 403);
+    }
     if (!req.usuario?.email) throw new ErrorPublico("Inicie sesión para registrar operaciones.", 401);
     const solicitud = { ...accion, entrega };
     // Reintentar una respuesta perdida no vuelve a sumar cantidades.
@@ -129,6 +136,9 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
     } else if (accion.tipo === "recibo_ciego") {
       if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
       ({ estado, evento } = aplicarReciboCiego(actual.estado, accion.lineas, accion.nit));
+    } else if (accion.tipo === "recibo_novedades") {
+      if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
+      ({ estado, evento } = aplicarNovedadesRecibo(actual.estado, accion, req.usuario.email));
     } else {
       if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
       const proveedor = accion.tipo === "compra"
