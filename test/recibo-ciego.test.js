@@ -52,9 +52,27 @@ test("rechaza un producto que no se le compró a ese proveedor", () => {
 test("la vista del recibo lista proveedores y productos, sin cantidades compradas", () => {
   const v = vistaRecibo(estado());
   assert.deepEqual(v.proveedores, [
-    { nit: "900", nombre: "Agro A", items: ["10", "20"] },
-    { nit: "800", nombre: "Agro B", items: ["10"] },
+    { nit: "900", nombre: "Agro A", items: ["10", "20"], recibidoHoy: [] },
+    { nit: "800", nombre: "Agro B", items: ["10"], recibidoHoy: [] },
   ]);
   assert.ok(!JSON.stringify(v.base).includes("comprar"), "el recibo a ciegas no puede mostrar lo comprado");
   assert.ok(!JSON.stringify(v).includes("costo"));
+});
+
+test("la vista del recibo muestra lo ya recibido hoy de cada proveedor con la hora, nunca lo comprado", () => {
+  const a = accion("900", [{ solicitud: id(101), item: "20", cantidad: 50 }]);
+  const { estado: e1 } = aplicarReciboCiego(estado(), a.lineas, a.nit, new Date("2026-11-24T11:02:00Z"));
+  const b = accion("900", [{ solicitud: id(102), item: "10", cantidad: 30 }]);
+  const { estado: e2 } = aplicarReciboCiego(e1, b.lineas, b.nit, new Date("2026-11-24T14:00:00Z"));
+  e2.recibos.push({ id: id(103), item: "10", cantidad: 5, nit: "900", proveedor: "Agro A" }); // recibo viejo, sin hora
+  const v = vistaRecibo(e2);
+  const agroA = v.proveedores.find((p) => p.nit === "900");
+  assert.deepEqual(agroA.recibidoHoy, [
+    { item: "10", descripcion: "TOMATE", um: "KL", cantidad: 5, en: null },
+    { item: "20", descripcion: "PAPA", um: "KL", cantidad: 50, en: "2026-11-24T11:02:00.000Z" },
+    { item: "10", descripcion: "TOMATE", um: "KL", cantidad: 30, en: "2026-11-24T14:00:00.000Z" },
+  ]);
+  assert.deepEqual(v.proveedores.find((p) => p.nit === "800").recibidoHoy, []);
+  assert.ok(!JSON.stringify(v.proveedores).includes("comprar"));
+  assert.ok(!JSON.stringify(agroA).includes("60"), "no puede filtrarse la cantidad comprada");
 });

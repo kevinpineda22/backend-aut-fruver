@@ -38,6 +38,11 @@ import { crearAlmacenPrecios } from "./src/precios/copia.js";
 import { LISTAS_PRECIO } from "./src/sedes.js";
 import { rutasPrecios } from "./src/precios/rutas.js";
 import { rutasOperaciones } from "./src/operaciones/rutas.js";
+import { crearEnvioEntrada } from "./src/siesa/entradaEnvio.js";
+import { crearFlujoEntrada } from "./src/siesa/entradaFlujo.js";
+import { rutasNovedades } from "./src/novedades/rutas.js";
+import { rutasMargen } from "./src/margen/rutas.js";
+import { rutasImportar } from "./src/envios/importar.js";
 
 /** Ruta del sistema en el front. Cada sección es una ruta hija con su permiso:
     quien tiene asignada `/automatizacion-fruver` entra a todas; a un líder se le
@@ -52,6 +57,12 @@ export const RUTAS = {
   proveedores: `${RUTA_MODULO}/proveedores`,
   precios: `${RUTA_MODULO}/precios`,
   recibo: `${RUTA_MODULO}/recibo`,
+  // Recibo en tienda: cuelga de Sugerido para que el líder de sede ya lo tenga, sin asignar otro permiso.
+  tienda: `${RUTA_MODULO}/sugerido/recibo`,
+  // Averías y transformaciones de la sede: también cuelga de Sugerido (el líder ya lo tiene).
+  novedades: `${RUTA_MODULO}/sugerido/novedades`,
+  // Margen de venta: ve costos de compra, permiso propio.
+  margen: `${RUTA_MODULO}/margen`,
   despacho: `${RUTA_MODULO}/despacho`,
   // Revisa facturas y el consolidado de despacho; corrige costos, nunca cantidades (operaciones/rutas.js).
   auditoria: `${RUTA_MODULO}/auditoria`,
@@ -75,6 +86,9 @@ const precios = crearClientePrecios({
 });
 // Proveedores: SIESA manda (Contabilidad los crea allá). Misma idea de copia que precios.
 const proveedoresSiesa = crearClienteProveedoresSiesa({ almacen: crearAlmacenProveedores({ supabase }) });
+// Entrada de almacén a SIESA (conector 263231): apagada sin FRUVER_ENTRADA_SIESA=1 o FRUVER_SIESA_SANDBOX=1.
+const envioEntrada = crearEnvioEntrada();
+const flujoEntrada = crearFlujoEntrada({ supabase, envio: envioEntrada });
 
 console.log(`[auth] FRUVER_AUTH=${modo}`);
 
@@ -112,6 +126,7 @@ app.get("/", (_request, response) => {
       siesa: inventario.configurado,
       precios: precios.configurado,
       proveedores: proveedoresSiesa.configurado,
+      entradaSiesa: envioEntrada.sandbox() ? "sandbox" : envioEntrada.autorizado() ? "activa" : "apagada",
       sesion: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY),
       pedidos: supabase.configurado,
       cors: allowedOrigins.length > 0,
@@ -169,12 +184,23 @@ app.use("/api/fruver/proveedores",
   requiereModulo(RUTAS.proveedores, { modo: "enforce", resolverAcceso }),
   rutasProveedores({ supabase, pool, proveedoresSiesa }));
 
-for (const seccion of ["compra", "recibo", "despacho", "seguimiento", "auditoria"]) {
+for (const seccion of ["compra", "recibo", "despacho", "seguimiento", "auditoria", "tienda"]) {
   app.use(`/api/fruver/operaciones/${seccion}`,
     requiereModulo(RUTAS[seccion], { modo: "enforce", resolverAcceso }),
     (req, _res, next) => { req.fruverSeccion = seccion; next(); },
-    rutasOperaciones({ supabase, pool, inventario }));
+    rutasOperaciones({ supabase, pool, inventario, proveedoresSiesa, flujoEntrada }));
 }
+
+// Averías y transformaciones (sql/007): la sede reporta; Auditoría ve todo y genera los planos.
+app.use("/api/fruver/novedades/sede", requiereModulo(RUTAS.novedades, { modo: "enforce", resolverAcceso }));
+app.use("/api/fruver/novedades/auditoria", requiereModulo(RUTAS.auditoria, { modo: "enforce", resolverAcceso }));
+app.use("/api/fruver/novedades", rutasNovedades({ supabase, pool }));
+
+// Importar pedidos de las tiendas desde Excel (Compra): entran como envío de la sede, marcados.
+app.use("/api/fruver/pedidos/importar", requiereModulo(RUTAS.compra, { modo: "enforce", resolverAcceso }), rutasImportar({ supabase, pool }));
+
+// Margen de venta por entrega (sql/008).
+app.use("/api/fruver/margen", requiereModulo(RUTAS.margen, { modo: "enforce", resolverAcceso }), rutasMargen({ supabase }));
 
 app.use((error, _request, response, next) => {
   if (error.type === "entity.too.large" || error.type === "entity.parse.failed") {

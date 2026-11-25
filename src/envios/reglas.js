@@ -137,6 +137,8 @@ export function respuestaEnvio(fila) {
     dias: fila.dias,
     enviadoPor: fila.enviado_por,
     enviadoEn: fila.enviado_en,
+    // Cargado desde Excel por Compra: no lo envió el líder ni vio un sugerido.
+    importado: Boolean(fila.parametros?.importado),
     resumen: resumenEnvio(fila.fruver_envio_lineas || []),
     lineas,
   };
@@ -189,7 +191,7 @@ export function aplicarEnvios(sugerido, envios) {
     envios: sedes.map((s) => {
       const e = envios.find((x) => x.bodega === s.codigo);
       return e
-        ? { bodega: s.codigo, enviado: true, enviadoPor: e.enviadoPor, enviadoEn: e.enviadoEn, resumen: e.resumen }
+        ? { bodega: s.codigo, enviado: true, enviadoPor: e.enviadoPor, enviadoEn: e.enviadoEn, importado: e.importado, resumen: e.resumen }
         : { bodega: s.codigo, enviado: false };
     }),
     totales: {

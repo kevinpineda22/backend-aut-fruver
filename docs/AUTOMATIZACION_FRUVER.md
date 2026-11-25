@@ -237,16 +237,68 @@ Tablas en el Supabase de la intranet (`sql/002_pedidos_enviados.sql`):
 | Líder contra sistema, contra la venta real | Asertividad mide el pronóstico del sistema. Falta comparar lo que PIDIÓ el líder con lo que se vendió: ¿quién acertó más? |
 | Correr `sql/005_fotos_sugerido.sql` y poner `CRON_SECRET` en Vercel | Sin las dos, la foto diaria del sugerido no se guarda. Cada día sin foto es un dato perdido para siempre. |
 | Sección "Sugerido contra comprado" | Con unas semanas de fotos: lo que recomendó el sistema contra la compra real de SIESA y la venta real, por producto. |
-| **Entrada de almacén a SIESA desde el recibo (para Kevin)** | Ver §6.1. Hoy la entrada YA existe y es manual: automatizarla sin acordarlo duplica el inventario. |
+| **Entrada de almacén: prender el envío** | El código está (§6.1), apagado. Falta: registrar la consulta `merkahorro_fruver_entradas` en Connekta (docs/CONSULTA_ENTRADAS_CONNEKTA.md), probar en sandbox, el acuerdo con Contabilidad (¿Ximena deja de digitar la CEA?) y recién ahí `FRUVER_ENTRADA_SIESA=1`. |
 | Correr `sql/006_proveedores_siesa.sql` antes del deploy | Sin ella, la ficha abre con aviso pero no guarda dirección ni local, y no hay copia de SIESA de respaldo. |
-| Compra todavía acepta NIT que no están en SIESA | Proveedores ya no los deja editar, pero Operaciones/Compra no lo valida. |
 | Teléfono y dirección desde SIESA | La consulta de Connekta no los trae. Si Johan le agrega columnas (`telefono`, `direccion`, `contacto`, `correo`), la ficha ya los muestra. |
 | Proveedor en el front del recibo a ciegas | El backend ya lo acepta (§4). Sin él, un producto comprado a dos proveedores y recibido a ciegas no se puede medir en Cumplimiento. |
 | Costo en la compra | Casi todas las compras quedan con costo pendiente; Cumplimiento pondera con el último costo de SIESA. |
+| **Correr `sql/007_novedades_sede.sql` antes del deploy** | Sin ella, Averías y transformaciones falla al consultar y al reportar (§6.7). |
+| **Correr `sql/008_margen_venta.sql` antes del deploy** y asignar `/automatizacion-fruver/margen` | Sin ella, Margen de venta no consulta ni guarda (§6.8). |
+| Dos NIT del directorio no están en SIESA | `1036640587` «EL WEY» (¿real? → Contabilidad lo crea) y `1111` «aa» (parece de prueba → quitarle el portafolio). Ninguna compra los usa. Compra ya no los muestra (§6.10). |
+| Separar una factura de un proveedor | Tomás deja partir lo recibido de un proveedor en dos facturas. Acá hay una entrada por NIT y entrega: confirmar con Viviana si un proveedor entrega dos facturas el mismo día. |
+| Niveles de servicio | Tomás tiene un informe en Python (`analitica/`) de una ventana fija (10–18 nov). Parte ya está en Asertividad y Cumplimiento; falta decidir qué indicadores pasar a pantalla. |
 
-### 6.1 Entrada de almacén a SIESA desde el recibo — pendiente para Kevin
+### 6.1 Entrada de almacén a SIESA desde el recibo — envío hecho, APAGADO (2026-11-24)
 
-Pedido (punto 2): «la entrada de almacén a SIESA se hace en recibo, no en compra». **No se implementó** porque es una decisión de proceso que nadie del equipo de desarrollo puede tomar sola.
+Pedido (punto 2): «la entrada de almacén a SIESA se hace en recibo, no en compra».
+
+**Qué hay hoy (2026-11-24):** Viviana, en Auditoría, aprueba la factura de cada proveedor (N.º de factura + "cantidades coinciden" + "costos coinciden"). El backend arma el JSON del conector y lo guarda en `estado.entradasSiesa` con `estado: "prueba"` (= aprobada, sin enviar; el nombre quedó del modo prueba y hay datos guardados con él). Después, **«Enviar a SIESA»** es un paso aparte, con confirmación. Hoy Viviana sube a mano el Excel de la app de Tomás (Apps Script); este flujo lo reemplaza cuando se prenda el envío.
+
+**El envío está escrito y APAGADO.** Sin variables no sale nada: la pantalla dice «Envío a SIESA sin activar» y que se suba con el Excel.
+
+| Variable | Qué hace |
+|---|---|
+| `FRUVER_ENTRADA_SIESA=1` | Autoriza el envío real. **No prender** sin el acuerdo con Contabilidad (abajo, «El riesgo»). |
+| `FRUVER_SIESA_SANDBOX=1` | Corta justo antes del POST, con el JSON armado; deja la entrada «En SIESA (sandbox)» con docto `SANDBOX-CEA-…`. **Se ignora con `NODE_ENV=production`** (y lo grita en el log). |
+| `FRUVER_CONSULTA_ENTRADAS` | Nombre de la consulta de Connekta del anti-duplicado (por defecto `merkahorro_fruver_entradas`). Sin ella registrada, el envío real **se niega** (503). En sandbox, si no hay Connekta, se salta la verificación. |
+
+**El flujo** (`src/siesa/entradaFlujo.js`), acción `entrada_siesa_enviar` (solo `auditoria`):
+1. Guarda «enviando» con la versión de la pantalla. Si otro guardó antes, o ya hay un envío en curso, choca acá y a SIESA no va nada.
+2. Pregunta a SIESA (Connekta) si ya hay una CEA de ese NIT con esa factura. Si existe, **la adopta** (`externa: true`) y no crea otra. Si no se puede preguntar, **no manda** (queda «No se envió», o sigue «sin confirmar» si ya lo estaba).
+3. Un solo POST al conector, sin reintento interno (`src/siesa/entradaEnvio.js`).
+4. Relee la consulta: `codigo: 0` sin ver la CEA queda **«Envío sin confirmar»** (`incierto`), no «En SIESA».
+5. Guarda el resultado sobre la versión más nueva, con reintentos (lo de SIESA ya pasó). Si aun así no se guarda, queda «enviando»; a los 10 minutos se trata como sin confirmar y se puede reintentar (el paso 2 encuentra la CEA).
+
+| Estado | Pantalla | Qué se puede hacer |
+|---|---|---|
+| `prueba` | Entrada aprobada — todavía no se envió | Enviar · Anular |
+| `enviando` | Enviando a SIESA desde las HH:MM | Esperar (10 min) |
+| `enviado` | En SIESA como CEA-… (azul, **nunca verde**: queda en elaboración hasta que la aprueben allá) | Nada: se anula en SIESA |
+| `fallido` | No se envió (con el motivo de SIESA) | Reintentar · Anular |
+| `incierto` | Envío sin confirmar — «no la suba con el Excel» | Verificar en SIESA y reintentar (no se anula) |
+
+**No probado contra SIESA de verdad:** ni el POST ni la consulta corrieron contra Connekta. Los nombres de tablas del SQL de la consulta son a validar (ver la guía).
+
+| Pieza | Dónde |
+|---|---|
+| Armado del JSON (puro) | `src/siesa/entradaAlmacen.js` (`armarEntradaAlmacen`) |
+| Acciones `entrada_siesa` / `entrada_siesa_anular` / `entrada_siesa_enviar` (solo `auditoria`) | `src/operaciones/reglas.js`, `rutas.js` |
+| Envío (POST, sandbox, consulta) y flujo (dos guardados) | `src/siesa/entradaEnvio.js`, `src/siesa/entradaFlujo.js` |
+| Pantalla | front `auditoria/AuditoriaFruver.jsx` (`EntradaSiesa`) |
+| Tests | `test/entrada-almacen.test.js`, `entrada-envio.test.js`, `entrada-flujo.test.js`, front `AuditoriaEntrada.test.jsx` |
+
+**Conector 263231 `Entrada_Compras_Merkahorro`** (copia; el 202597 es el original):
+- Fijo en el conector: C.O. docto 001, clase 408, concepto 401, motivo 01, comprador 901150440, COP, liquida impuestos (SIESA los calcula), consecutivo automático, **estado 0 = en elaboración** (alguien la aprueba en SIESA).
+- Variables que mandamos: Documentos (`Id_tipo_docto` CEA, `Fecha_AAAAMMDD`, `TerceroNIT`, `Notas_doc` = proveedor, `sucursal` 001, `Documento_referencia` = factura, máx. 12) y Movimientos (`Bodega` PV009, `CO_movimiento` 009, `Unidad_negocio` 002, `Unidad_medida`, **`Camtidad`** — así, mal escrito, es el nombre del conector —, `Valor_bruto` = recibido × costo sin impuestos, `ITEM`, `Nro_registro` 1, 2, 3…).
+- `CO_movimiento` lo volvió variable Johan (venía fijo en 001; fruver usa 009). Valores medidos en la réplica: 313 CEA de 42 proveedores en PV009, todas UN 002 / C.O. 009 / sucursal 001.
+
+**Reglas:** no aprueba con costos pendientes, con diferencias de recibo sin motivo, ni sin nada recibido; una entrada vigente por proveedor y entrega; una factura no se usa dos veces; anular pide motivo y libera la factura. Si después de aprobar cambia un costo o lo recibido, sale la alerta `ENTRADA_DESACTUALIZADA` (hay que anular y volver a aprobar).
+
+**Limitaciones:** un proveedor con dos facturas en la misma entrega no se puede separar todavía. La DSE (proveedores sin factura electrónica) no está cubierta. La entrada solo sirve si el recibo se hace en esta app (hoy se hace en la de Tomás).
+
+**Para prender el envío real, en orden:** (1) registrar y autorizar la consulta (guía `docs/CONSULTA_ENTRADAS_CONNEKTA.md`) y ver que devuelve las CEA de fruver; (2) probar en local con `FRUVER_SIESA_SANDBOX=1`; (3) acuerdo con Contabilidad de que la CEA manual se deja de digitar, y desde qué fecha; (4) `FRUVER_ENTRADA_SIESA=1` en Vercel y la primera con Viviana mirando en SIESA. Preguntar si existe copia del conector en QA. **Por qué no la réplica para el anti-duplicado:** va horas atrás (medido: compras sincronizada 13:00 Z, consulta 19:18 Z); una CEA digitada a mano esa mañana no estaría.
+
+**Contexto histórico (antes del modo prueba):**
 
 **Cómo entra hoy (medido el 2026-11-23 en `merkahorro_siesa.compras`, 30 días, ítems fruver):**
 
@@ -268,6 +320,146 @@ Pedido (punto 2): «la entrada de almacén a SIESA se hace en recibo, no en comp
 
 **Cuando se haga, el patrón de Traslados:** payload guardado con clave idempotente; modo sandbox que arma sin enviar; guard anti-duplicado que busque en SIESA la CEA por `docto_referencia` (N.º de factura) antes de mandar; relectura después de enviar (una «Importación exitosa» no prueba que quedó) y estado `incierto` si no se puede comprobar.
 
+### 6.2 Cierre del día en el CEDI (conteo físico) — hecho 2026-11-24
+
+Viene de la app de Tomás (`fruver-merkahorro/apps-script`, `saveCierreDia` / `cierreAnterior_` / `revisarStock_`). Es la diferencia de negocio más grande con la versión anterior: antes la compra descontaba el inventario de SIESA del PV009, que a veces es fantasma.
+
+| Regla | Dónde |
+|---|---|
+| Auditoría cuenta lo que quedó en el acopio al terminar el despacho y cierra el día (`conteo_cedi`, `cerrar: true`). Lo no contado queda en 0. | `src/operaciones/cierreDia.js`, front `auditoria/CierreCedi.jsx` |
+| Al abrir (o recargar pedidos de) la entrega siguiente, se usa el último cierre **cerrado** de hasta 7 días atrás: `comprar = pedido − conteo`. El dato de SIESA queda en `acopioSiesa`; `base.inventarioOrigen` dice de dónde salió. Sin cierre, sigue SIESA. | `rutas.js` (abrir/pedidos), `usarConteo` |
+| Con inventario contado, el despacho no puede pasar de conteo + recibido entre todas las sedes (el `SIN_STOCK` de Tomás): se rechaza aunque traiga motivo. Con SIESA no se bloquea; queda la alerta con motivo. | `revisarExistencias` en `reglas.js` |
+| Día cerrado: compra, recibo, despacho, ajustes y recargar pedidos de esa entrega devuelven 409. Costos y entrada a SIESA siguen abiertos. | `revisarDiaAbierto` |
+| Reabrir (`conteo_cedi_reabrir`) pide motivo y queda en `cierreDia.reaperturas`. Si la entrega siguiente ya se abrió, toma el conteo nuevo al «Recargar pedidos». | `reabrirConteo` |
+| Catálogo para el conteo: `GET /api/fruver/operaciones/auditoria/catalogo` (todo el fruver con venta, no solo lo pedido hoy). | `rutas.js` |
+
+**Diferencias con Tomás, a propósito:** se guarda con botón (no autoguardado: cada guardado es un evento con versión); reabrir lo hace Auditoría con motivo (en Tomás solo el admin, sin motivo). **Confirmado por Johan (2026-11-24):** cuenta Viviana (por eso vive en Auditoría) y en el CEDI cuentan en la misma unidad de SIESA, que es la que muestra la pantalla al lado de cada cantidad.
+
+### 6.3 Despacho por producto — hecho 2026-11-24
+
+Como en la app de Tomás (`Comprador.html`, `renderDespacho`): se elige UN producto y se reparte entre las sedes que lo pidieron. Es la vista por defecto de Despacho; «Por sede» queda como alternativa.
+
+- Acción `despacho_producto` `{ item, motivo, lineas: [{ solicitud, bodega, cantidad }] }` (solo sección `despacho`), en `aplicarDespachoProducto` (`reglas.js`). Un solo evento para todas las sedes; responde `reporteDespacho` de ese producto en todas las sedes.
+- Mismas reglas que el despacho por sede: motivo si hay diferencias, y con inventario contado (§6.2) no pasa de conteo + recibido. Con el día cerrado devuelve 409.
+- Front `operaciones/DespachoPorProducto.jsx` (prefijo `fdq-`): lista con estado (Sin despachar / Parcial / Completo / Exceso), «Solo productos sin terminar», tarjeta por sede con botón «Igual» (llena lo que falta, recortado a lo disponible), «Siguiente sin despachar».
+
+**Diferencias con Tomás:** él guarda un valor ABSOLUTO por sede y producto, que se reescribe; acá cada despacho es un evento que se SUMA (lo ya enviado se corrige con un ajuste en Seguimiento). Tampoco se puede despachar a una sede que no pidió el producto (Tomás lo permite en «Enviar a otra sede»).
+
+### 6.4 Cierre de camiones — hecho 2026-11-24
+
+Como «Cierre y camiones» de la app de Tomás (`saveCierre`): un cierre por sede y entrega con camión, placa, conductor, hora, responsable y precinto.
+
+- Acción `cierre_camion` (solo sección `despacho`) en `src/operaciones/camiones.js`. Obligatorios: camión, placa (se guarda en mayúscula) y conductor. Sin hora se registra la de Colombia al finalizar; sin responsable queda el usuario.
+- La **copia de la mercancía la arma el backend** con los despachos guardados (`detalleSede`), no la pantalla. Se guarda en `estado.camiones[bodega]` con `historial` (hasta 30 versiones, cada una con lo que cambió).
+- Si el despacho cambia después del cierre: alerta `CAMION_DESACTUALIZADO` y `resumenCamiones` marca la sede «desactualizado» hasta que se vuelva a guardar. El GET de Despacho y Auditoría trae `camiones`.
+- Sin nada despachado a la sede no se cierra. Con el día cerrado (§6.2) devuelve 409.
+- Front: tercera vista «Camiones» en Despacho (`operaciones/CamionesDespacho.jsx`, prefijo `fdc-`). Recuerda el último camión/placa/conductor de cada sede en el navegador (como Tomás).
+
+El plano a SIESA sale de esta copia (§6.5).
+
+### 6.5 Plano de despacho a SIESA — en modo prueba (2026-11-24)
+
+Reemplaza el Excel «plano» de la app de Tomás (`Recibos.html`, `planoDespacho`). Lo genera **Auditoría**. **No se envía a SIESA**: se arma el JSON y se guarda en `estado.planosDespacho[bodega]` con `estado: "prueba"`.
+
+**Formato: conector 252844 `TRANSFERENCIA_TRANSITO_DEV_REQUISICIONES`**, el mismo de Traslados (`backend-traslado/src/services/siesaRequisicion.service.js`). El Excel de Tomás era transferencia DIRECTA (un documento); SIESA hoy usa el modelo EN TRÁNSITO, dos documentos encadenados por sede:
+
+| Documento | Tipo / clase | C.O. | Bodega del movimiento | Motivo |
+|---|---|---|---|---|
+| Salida | CTS / 65 | 009 | PV009 → tránsito | 02 |
+| Entrada | CTE / 66 | el de la sede (PV001→001, 00301→003, …) | tránsito → sede | 01 |
+
+La entrada referencia la salida (`CO_BASE` 009, `TIPO_DOCTO` CTS, `CONSECUTIVO`). Ese consecutivo lo asigna SIESA al recibir la salida, así que en modo prueba va vacío. Nota: «DESPACHO DE CEDI FRUVER 24 DE NOVIEMBRE 2026 - Sede» (como Tomás, con la sede). Fecha = la entrega.
+
+| Regla | Dónde |
+|---|---|
+| Sale de la copia del cierre de camión (`estado.camiones[bodega].detalle`), no del despacho vivo. | `src/operaciones/planoDespacho.js` |
+| Solo sedes con camión cerrado. Si algún camión cerrado quedó desactualizado, no sale NINGUNA hasta actualizarlo (regla de Tomás). | `aplicarPlanoDespacho` |
+| Un movimiento por (ítem, unidad); UND con decimales, ítem sin código SIESA o sede sin C.O. → error. Cantidad con hasta 4 decimales. | `src/siesa/despachoTransito.js` |
+| Si el camión se vuelve a cerrar, el plano queda «desactualizado» y se genera de nuevo; el historial guarda qué cambió. | `resumenPlanos` |
+| No es una acción física: se puede generar con el día cerrado. | `cierreDia.js` (`ACCIONES_FISICAS`) |
+
+Acción `plano_despacho` `{ bodegas?: [...] }` (sin `bodegas` = todas las listas), solo `auditoria`. El GET de Despacho y Auditoría trae `planos`. Front: panel «Plano de despacho a SIESA» en Auditoría (`auditoria/PlanoDespacho.jsx`, prefijo `fpd-`), con la tabla de movimientos y «Descargar JSON».
+
+**Por confirmar con SIESA antes del envío real:** que la salida del PV009 va con C.O. 009 (así lo hace Tomás) y no 001; que Machado (01201) recibe fruver del CEDI (no está en `src/sedes.js`).
+
+**Para encender el envío real:** el patrón de Traslados: POST de la salida, leer el consecutivo que asignó SIESA, POST de la entrada con ese consecutivo; anti-duplicado (buscar la CTS por la nota/fecha/bodega antes de mandar), relectura y estado `incierto`. Ojo: en Traslados las CTE a veces las crea OTRO proceso (ver memoria `traslados-siesa-entrada-ya-existe`).
+
+### 6.6 Recibo en tienda (a ciegas) — hecho 2026-11-24
+
+Como «Recibir mercancía del CEDI» de la app de Tomás (`Sede.html`; `getRecepcion` / `verificarRecepcion` / `saveRecepcion` / `confirmarRecepcion` en `Code.gs`).
+
+| Paso | Qué pasa |
+|---|---|
+| Contar | La sede ve QUÉ productos vienen (y el camión), nunca cuánto. Escribe lo que llegó; puede agregar un producto de la entrega que no estaba en la lista. El borrador vive en el navegador. |
+| `verificar` | Manda el conteo a ciegas (lo no contado = 0) y recién ahí se le muestra lo despachado. Se guarda `conteoInicial`. |
+| `finalizar` | Corrige o confirma cada diferencia («Sí, llegó así»); el backend rechaza si queda una sin confirmar. Se guarda la COPIA de lo despachado. Enviado, no se cambia. |
+| `todo` | «Todo llegó»: confirma sin contar (no se permite después de verificar). |
+
+- Acción `recibo_tienda` `{ bodega, paso, lineas?, confirmadas?, obs }`, sección **`tienda`**, en `src/operaciones/reciboTienda.js`. El GET de tienda devuelve solo `vistaTienda` (nunca el estado completo: tiene costos). Lo despachado sale de la copia del camión si está cerrado, si no del despacho guardado (igual que Tomás).
+- **Permiso:** `RUTAS.tienda = /automatizacion-fruver/sugerido/recibo`, que cuelga del permiso del líder (`/sugerido`): no hay que asignar nada nuevo. Se puede asignar suelto a quien recibe sin ser líder (está en `masterRoutes`).
+- **Por qué el borrador va en el navegador y no autoguardado como Tomás:** cada guardado es un evento con versión de TODA la operación; siete sedes guardando cada 2 s chocarían con Despacho y entre sí (409). Si choca, la pantalla se recarga y el conteo sigue en el navegador.
+- No es acción física del CEDI: sigue con el día cerrado (§6.2).
+- Auditoría: panel «Recibo en las sedes» (`auditoriaRecibosTienda`): estado por sede, diferencias (Llegó menos / No llegó / Llegó más / Llegó sin despachar), «A ciegas contó X; corrigió a Y», posibles cruces entre sedes y trocados dentro de una sede, valor de los faltantes con el costo promedio de la compra.
+- Front: sección «Recibo en tienda» (`tienda/ReciboTienda.jsx`, prefijo `frt-`); Auditoría `auditoria/RecibosSedes.jsx` (`frs-`).
+
+**Igual que en Sugerido, la sede la elige el usuario** (no está atada a la cuenta): un líder podría recibir por otra sede. Queda con el pendiente de los QR de las tiendas (§6). **No hay reabrir:** si una sede se equivoca, se avisa a Compra (como Tomás); falta decidir quién y cómo corrige.
+
+### 6.7 Averías y transformaciones — hecho 2026-11-24 (plano en Excel)
+
+Como `Novedades.html` de la app de Tomás (sede + panel del administrador). La sede reporta por día; Auditoría genera el plano que hoy sube Inventarios.
+
+| Tipo | Qué reporta la sede | Plano que descarga Auditoría |
+|---|---|---|
+| Avería | Producto, cantidad, motivo (6 fijos) y observación. Entre los transformados, solo el paquete $2500 (`181101`) y la pulpa (`17481`). | `PLANO_SALIDA_TIENDAS_AVERIAS_FRUVER_AAAAMMDD.xlsx`: hoja Documentos (C.O., `FECHA_DOCUMENTO`, nota «AVERIAS FRUVER …») y Movimientos (C.O., bodega, U.M., cantidad, ítem). |
+| Transformación | Lo que salió y en qué se convirtió. Solo las conversiones de `CONV` de Tomás (`src/novedades/conversiones.js`, 119 orígenes). | `PLANO_TRANSFORMACION_FRUVER_MK_AAAAMMDD.xlsx`: `CSA` 602 motivo 10 (salida, costo 0) y `CEI` 601 motivo `06` (entrada con costo), U.N. `002`. |
+
+- **Guardado:** una fila por reporte en `fruver_novedades` (no en el jsonb de la operación), con id que pone el cliente: reintentar no duplica (`SOLICITUD_REUTILIZADA` si el id ya se usó con otros datos). Quitar = anular (`anulada_en`), no se borra.
+- **Cierre por tipo y día** (`fruver_novedades_cierre`): generar el plano cierra ese tipo para las sedes (`NOVEDADES_CERRADAS`, 409). Auditoría puede reabrir. Registrar y cerrar toman el mismo `pg_advisory_xact_lock`: un reporte no se cuela entre el cierre y la lectura del plano. «Descargar de nuevo» no vuelve a cerrar.
+- **Costo de cada entrada:** costo de lo que salió (promedio ponderado de la última compra de la operación) ÷ unidades producidas. Si algo que salió no tiene costo de compra, se usa el **costo fijo de respaldo** (`fruver_transformacion_costos`, editable por Auditoría; arranca con los de Tomás). Si tampoco hay, la entrada queda «falta» y **el front bloquea** el plano de transformaciones (`sinCosto`). El backend no lo impide: el plano sale con costo vacío si alguien llama la API a mano.
+- **Rutas:** `/api/fruver/novedades/sede` (`GET /productos`, `GET ?fecha&bodega`, `POST`) con `RUTAS.novedades = /automatizacion-fruver/sugerido/novedades`, que cuelga del permiso del líder (como el recibo en tienda). `/api/fruver/novedades/auditoria` (`GET ?fecha`, `POST {tipo: costos|cerrar|reabrir}`) con el permiso de Auditoría.
+- **Fecha:** la sede reporta de hoy hasta 7 días atrás. Auditoría usa la fecha de entrega de su pantalla.
+- Villahermosa (`00201`) aparece porque está en `NOMBRES_SEDES`: reporta, pero confirmar con Inventarios si sus averías van en el mismo plano.
+- Front: sección «Averías y transformaciones» (`novedades/NovedadesSede.jsx`, prefijo `fns-`); Auditoría `auditoria/NovedadesAuditoria.jsx` (`fna-`), panel fuera de la operación de compra (un día sin compra igual puede tener averías).
+
+**No se envía a SIESA:** es el mismo Excel que hoy se sube a mano. El envío por conector queda para cuando se haga el de despacho (§6.5). Igual que en §6.6, la sede la elige el usuario.
+
+### 6.8 Margen de venta — hecho 2026-11-24
+
+Como `Margen.html` de Tomás. Sección «Margen de venta» (`/automatizacion-fruver/margen`, permiso propio: ve costos).
+
+- Una fila por producto comprado en la entrega: cantidad comprada, **costo promedio ponderado** de las compras con costo (las pendientes se cuentan aparte), margen, precio y utilidad. Resumen: compra con precio, venta proyectada, utilidad y % sobre la venta.
+- **Precio = costo ÷ (1 − margen)** (margen sobre el precio de venta). Margen general + margen propio por ítem (manda el propio). Redondeo hacia arriba a $10, $50 o $100.
+- **Arreglo frente a Tomás:** su fórmula hacía el techo sobre el valor en coma flotante; $700 al 30 % da 1000,0000000000001 y redondeado a $10 salía **$1010** (a $100, $1100). Acá se redondea a centavos antes del techo.
+- Se guarda con botón «Guardar margen» (Tomás autoguardaba cada 900 ms) en `fruver_margen` (`sql/008`), una fila por entrega; el último que guarda gana. Con cambios sin guardar no se puede cambiar de fecha.
+- Excel con las columnas del de Tomás (ítem y U.M. como texto).
+- **No se replica** el «cierre de costos» de las 6:00 a. m. (`setCostLock`): Tomás lo tiene apagado (`return false`).
+- Rutas `GET/POST /api/fruver/margen` (`src/margen/`). Front `margen/MargenVenta.jsx` (prefijo `fmv-`); la fórmula está duplicada en `margen/margenVista.js` para recalcular al escribir.
+
+### 6.9 Importar pedidos desde Excel — hecho 2026-11-24
+
+Como `Importar.html` / `importarPedidos` de Tomás. Sección «Importar pedidos» (`/automatizacion-fruver/pedidos/importar`): cuelga del permiso de Compra, no hay que asignar nada.
+
+- El front lee el Excel (primera hoja), reconoce columnas por alias (FECHA ENTREGA, SEDE, DESCRIPCION, CANTIDAD, ITEM opcional), empareja sede (código, nombre o una palabra que sea de UNA sola sede: «Girardota» no, «Parque» sí) y producto (ITEM manda; si no, descripción exacta o prefijo con un solo candidato), suma el mismo producto repetido y agrupa por (entrega, sede). Muestra la vista previa y las filas con problema, que no se importan. Plantilla con hojas PEDIDO, PRODUCTOS y SEDES.
+- `POST /api/fruver/pedidos/importar` (`src/envios/importar.js`) valida todo de nuevo contra el catálogo y `NOMBRES_SEDES`, y cada pedido entra por el **mismo RPC** del envío de la sede (`fruver_registrar_envio`): **sin SQL nuevo**. Va con `parametros.importado = true` y el archivo, `dias = 1`, `enviado_por` = quien importó, renglones sin sugerido (origen `agregado`). Compra, Seguimiento y el sugerido de la sede lo muestran como «Importado».
+- **Diferencias con Tomás, a propósito:**
+  - No reemplaza ni suma: un pedido enviado no se reabre (§6). Si la sede ya envió → «Ya había enviado: no se cambió».
+  - La fecha es de **entrega** (hoy a 7 días). Un archivo con FECHA PEDIDO y sin FECHA ENTREGA se rechaza: Tomás sumaba un día al pedido (con excepciones de domingo) y acá no se adivina.
+  - No entra a un día cerrado en el CEDI (§6.2).
+  - No pasa por la hora de publicación del sugerido: lo importa Compra, no el líder.
+- Cada pedido es su propia transacción: uno que falla no tumba a los demás; la respuesta trae el estado de cada uno.
+- Si Compra ya abrió la operación de esa entrega, lo importado entra con «Recargar pedidos» en Compra (igual que un envío tardío). La pantalla de resultado lo recuerda.
+
+### 6.10 Compra solo a proveedores creados en SIESA — hecho 2026-11-24
+
+En Tomás se «unifican» proveedores porque el nombre se escribe a mano. Acá Compra agrupa por NIT, así que no hay que unificar. Lo que faltaba era que Compra solo registre NIT que existen en SIESA (si no, su entrada de almacén nunca sube).
+
+- `src/operaciones/nitSiesa.js`: `compra` y `compras` (lote) validan cada NIT con `proveedoresSiesa.buscarNit` (la copia de 12 h; un NIT desconocido fuerza una relectura). Fuera de SIESA → 400 «X (NIT n) no está creado como proveedor en SIESA…» y no se guarda nada.
+- **Si SIESA no responde y no hay copia, se deja pasar** (log): no se frena la compra de la madrugada por una caída de Connekta. Sin Connekta configurado (local), no se valida.
+- `GET /compra/proveedores` marca `enSiesa` (true/false, o null si SIESA no respondió). El front saca de la elección los `false` y avisa cuáles son; los `null` siguen (decide el backend al guardar).
+- Medido 2026-11-24 (solo lectura): 33 proveedores en el directorio, 3.644 NIT en SIESA, 2 fuera (ver §6), ninguno con compras.
+
+**Día cerrado en solo lectura** (otro punto chico de Tomás) ya estaba desde §6.2: `ACCIONES_FISICAS` responde 409 y Operaciones deshabilita los formularios. Diferencia a propósito: el costo y la entrada a SIESA siguen abiertos con el día cerrado (el costo llega después).
+
 **Limpieza opcional:** las tablas del pedido con QR de la primera versión (`fruver_sedes`, `fruver_pedidos`, …) ya no se usan. `sql/quitar_pedidos_sede.sql` las borra (revisar antes: borra datos). No toca las tablas nuevas.
 
 **Hallazgo aparte:** el módulo de Compras de la Analítica cuenta solo documentos `CEA`, y el ~29 % de la compra de fruver entra por `DSE`. Ese módulo sub-cuenta el fruver.
@@ -284,3 +476,61 @@ Pedido (punto 2): «la entrada de almacén a SIESA se hace en recibo, no en comp
 | Ventas y compras | Réplica de SIESA en Postgres (`merkahorro_siesa`), solo lectura |
 | Inventario | SIESA en vivo, consulta estándar `API_v2_Inventarios_InvFecha` |
 | Detalle técnico | `README.md` de este repo |
+
+### 6.11 Proveedor sugerido en Compra — hecho 2026-11-24
+
+Como «Sugerido: lo compras a X el N % de las veces» y «Confirmar todas las sugerencias» de la app de Tomás.
+
+**Diferencia de fuente, a propósito:** Tomás lo tiene en un mapa fijo (`Proveedores.html`, `PROV_SUG`) por **nombre**, armado una vez desde su histórico: no se actualiza y un mismo proveedor aparece con dos nombres («NORVEY» / «NORBEY ALEXANDER DUQUE»). Acá sale de SIESA, por **NIT**, y se mueve solo.
+
+| Pieza | Dónde |
+|---|---|
+| Consulta + caché 30 min | `src/operaciones/historialProveedores.js` |
+| `GET /api/fruver/operaciones/compra/historial-proveedores` (solo `compra`) | `src/operaciones/rutas.js` |
+| Pantalla | front `operaciones/CompraProductos.jsx` (+ `sugerenciaProveedor`, `ordenarPorHistorial` en `operacionesVista.js`) |
+| Tests | `test/historial-proveedores.test.js`, front `OperacionesFruver.test.jsx` |
+
+**Fuente:** réplica `merkahorro_siesa.compras`, bodega **PV009**, `clase_docto ILIKE 'Entrada%'` (CEA **y** DSE: sin la DSE quedan afuera los campesinos), no anuladas, últimos **120 días**. Una «vez» = un documento distinto. Medido 2026-11-24: 435 pares ítem–NIT, 178 ítems, 63 NIT, 0,8 s. Que la réplica vaya horas atrás no importa acá: es costumbre de meses, no un saldo.
+
+**Reglas:**
+- Se sugiere al que más documentos tiene **entre los que tienen el producto en su portafolio** (al resto no se le puede registrar la compra). El porcentaje se calcula sobre todo el historial del ítem, como Tomás.
+- Solo en productos **sin nada asignado** y con compra pendiente.
+- Las tarjetas de proveedores se ordenan por veces y muestran «Le ha vendido N veces».
+- **Confirmar no guarda** (diferencia con Tomás, que guardaba al instante con cantidad vacía): llena la cantidad que falta en el proveedor sugerido, como «Asignar faltante». La compra se revisa y se guarda con el botón de siempre: acá la compra exige cantidad.
+- Si la réplica falla, Compra sigue igual, sin sugerencias, con un aviso.
+
+### 6.12 Planos en Excel para SIESA (ingreso y despacho) — hecho 2026-11-24
+
+Mientras el envío por conector esté apagado (§6.1 y §6.5), Auditoría descarga los dos Excel que hoy genera la app de Tomás y que Inventarios sube a mano. **Solo front** (`auditoria/planosVista.js` + `PlanosExcel.jsx`), sobre lo que ya guarda el backend.
+
+**Mismo formato que Tomás** (`apps-script/Recibos.html`, `exportPlanoIngreso` / `exportPlanoDespacho`), encabezados raros incluidos: la plantilla de carga de SIESA espera esas columnas. No «arreglarlos».
+
+| Plano | Archivo | Sale de | Qué entra |
+|---|---|---|---|
+| Ingreso de facturas | `entradas_directas_cd_AAAA-MM-DD.xlsx` (hojas Documentos y Movimientos) | `entrada.payload` de cada factura aprobada (§6.1) | Solo entradas `prueba` o `fallido` y al día. **Nunca** `enviado`, `enviando` ni `incierto`: subirlas a mano duplicaría el inventario. Una entrada = un documento 1, 2, 3… Bodega `pv009` (minúscula, como Tomás), cantidad truncada en `Cantidad_item_movimiento`, 4 decimales en cantidad y valor bruto. |
+| Despacho a sedes | `PLANO_CEDI_FRUVER_AAAAMMDD_HHMMSS.xlsx` | `plano.detalle` del plano generado (§6.5): la copia del cierre del camión | Solo sedes con el plano **al día** (`en_plano`); las que faltan generar o actualizar se nombran. C.O. 009, PV009 → sede, nota «DESPACHO DE CEDI FRUVER d DE MES aaaa», el mismo ítem sumado en una línea. |
+
+**NRO DCTO fijo por sede** (de la macro de Excel que usa Tomás): PV001 = 1, 00301 = 2, 00401 = 3, 00601 = 4, 00701 = 5, 00801 = 6, 01201 = 7. Una sede sin número (Villahermosa 00201) no va y se avisa.
+
+**Lo que el Excel no sabe:** si ya se subió. Descargar no cambia nada en el sistema (la pantalla lo dice). La DSE no está: igual que la entrada por conector, todo va como CEA.
+
+### 6.13 Recibo por partes: «Ya recibido hoy» — hecho 2026-11-24
+
+Cada recibo guarda la hora (`en`, ISO). `vistaRecibo` devuelve por proveedor `recibidoHoy: [{item, descripcion, um, cantidad, en}]`, ordenado por hora; los recibos viejos salen con `en: null` ("sin hora registrada"). Al elegir el proveedor en Recibo aparece «Ya recibido hoy de este proveedor: Papa 50 kg (6:02 a. m.)». Muestra SOLO lo recibido, nunca lo comprado: el recibo sigue a ciegas y se evita digitar dos veces lo que llegó antes. Sin SQL (vive en el jsonb de la operación).
+
+**Prueba en sandbox 2026-11-24 — OK.** Connekta real (solo GET; cualquier POST se bloqueaba a propósito), base en memoria (no tocó Supabase), sin `FRUVER_ENTRADA_SIESA`.
+
+- A. Factura que ya estaba en SIESA (830081407 / CMEA637902): la encontró y la ADOPTÓ como `CEA-00007540`, sin mandar nada. 2 lecturas, 2,1 s.
+- B. Factura nueva (SBX999001): `enviado` con `sandbox: true`, docto `SANDBOX-CEA-…`, 0 POST. El plano que se habría mandado: CEA, PV009, C.O. 009, UN 002, sucursal 001, KL, `Camtidad` 50, `Valor_bruto` 210000 (50 × 4.200).
+- De paso confirmó dos frenos: no deja aprobar con diferencias de recibo sin motivo, y rechaza facturas de más de 12 caracteres.
+- Lo que el sandbox NO prueba: que SIESA ACEPTE el plano (solo lo prueba un envío real) ni la relectura después de un envío real.
+
+### 6.14 Seguimiento SIESA de las entradas — hecho 2026-11-24
+
+Panel en Auditoría (front `auditoria/SeguimientoSiesa.jsx`, prefijo `fss-`), solo lectura. `GET /api/fruver/operaciones/auditoria/seguimiento-siesa?desde&hasta` (máx. 31 días; solo sección auditoría). Back `src/operaciones/seguimientoSiesa.js`.
+
+- Estado actual: solo la llave `estado->entradasSiesa` de `fruver_operaciones` (nunca el estado completo).
+- Historial: `fruver_operacion_eventos` con `evento->>tipo` en entrada_siesa / _enviar / _resultado / _anular (tope 2.000 eventos; si se llega, la pantalla avisa).
+- Lo que contestó SIESA va en el EVENTO del resultado (`evento.siesa = {paso, resultado, status, detalle, respuesta, relectura}`), recortado a 4.000 caracteres; NO en el estado. Los intentos anteriores al 24-nov no lo tienen.
+- Por fila: entrega, proveedor/NIT, factura, estado, CEA, intentos, valor, error. Al abrir: cada intento con hora, usuario, resultado de SIESA, respuesta cruda y el plano enviado. Filtro «Con problema» = fallido + incierto (incluye enviando colgado).
+- Reintentar NO está aquí: sigue en la tarjeta de la factura, que verifica antes de mandar. Sin SQL.

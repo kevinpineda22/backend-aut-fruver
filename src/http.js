@@ -21,6 +21,9 @@ export class ErrorPublico extends Error {
 const MENSAJES_BASE = {
   PEDIDO_YA_ENVIADO: { status: 409, error: "Esta sede ya envió su pedido para esa fecha de entrega." },
   NO_CONFIGURADO: { status: 503, error: "El servidor no tiene configurada la base de pedidos." },
+  NOVEDADES_CERRADAS: { status: 409, error: "Auditoría ya generó el plano de este día: el panel está cerrado. Si falta algo, avise a Auditoría." },
+  NOVEDAD_NO_EXISTE: { status: 404, error: "Ese reporte no existe o es de otra sede. Actualice la pantalla." },
+  SOLICITUD_REUTILIZADA: { status: 409, error: "El identificador ya corresponde a otro reporte. Actualice la pantalla e intente de nuevo." },
 };
 
 export function respuestaError(response, error, mensaje) {

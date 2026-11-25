@@ -19,7 +19,7 @@ export class ErrorBase extends Error {
   }
 }
 
-const CODIGOS = ["PEDIDO_YA_ENVIADO"];
+const CODIGOS = ["PEDIDO_YA_ENVIADO", "NOVEDADES_CERRADAS", "NOVEDAD_NO_EXISTE", "SOLICITUD_REUTILIZADA"];
 
 /**
  * Cabeceras para la clave del backend. Sirven las dos formas de Supabase:

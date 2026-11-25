@@ -3,20 +3,32 @@ import { isDeepStrictEqual } from "node:util";
 import { ErrorPublico, respuestaError } from "../http.js";
 import { enviosEntre } from "../envios/servicio.js";
 import { aplicarEnvios } from "../envios/reglas.js";
-import { calcularSugerido } from "../pedidos/servicio.js";
+import { calcularSugerido, consultarCatalogoFruver } from "../pedidos/servicio.js";
+import { aplicarCierreCamion, resumenCamiones } from "./camiones.js";
+import { aplicarPlanoDespacho, resumenPlanos } from "./planoDespacho.js";
+import { aplicarReciboTienda, auditoriaRecibosTienda, vistaTienda } from "./reciboTienda.js";
+import { consultarSeguimiento, leerRango } from "./seguimientoSiesa.js";
+import { aplicarConteo, buscarConteoAnterior, reabrirConteo, revisarDiaAbierto, usarConteo } from "./cierreDia.js";
 import { leerNit } from "../proveedores/reglas.js";
-import { alertasEstado, aplicarAccion, aplicarCompras, aplicarDespachos, aplicarNovedadesRecibo, aplicarReciboCiego, baseDeCompra, facturasProveedores, leerAccion, leerEntrega, productoProveedor, reporteDespacho, vistaRecibo } from "./reglas.js";
+import { crearVerificadorNit, nitsDeSiesa } from "./nitSiesa.js";
+import { crearHistorialProveedores } from "./historialProveedores.js";
+import { alertasEstado, anularEntradaSiesa, aplicarAccion, aplicarCompras, aplicarDespachoProducto, aplicarDespachos, aplicarEntradaSiesa, aplicarNovedadesRecibo, aplicarReciboCiego, baseDeCompra, facturasProveedores, leerAccion, leerEntrega, productoProveedor, reporteDespacho, vistaRecibo } from "./reglas.js";
 
 /* Qué sección puede registrar cada acción. Auditoría (Viviana) solo corrige
    COSTOS: un `ajuste` (cantidades) nunca le corresponde, aunque lo intente. */
 const permisos = { abrir: ["compra"], pedidos: ["compra"], compra: ["compra"], compras: ["compra"], costo: ["compra", "auditoria"],
-  recibo: ["recibo"], recibo_ciego: ["recibo"], recibo_novedades: ["recibo"], despacho: ["despacho"], despachos: ["despacho"] };
+  recibo: ["recibo"], recibo_ciego: ["recibo"], recibo_novedades: ["recibo"], despacho: ["despacho"], despachos: ["despacho"], despacho_producto: ["despacho"], cierre_camion: ["despacho"],
+  entrada_siesa: ["auditoria"], entrada_siesa_anular: ["auditoria"], entrada_siesa_enviar: ["auditoria"], conteo_cedi: ["auditoria"], conteo_cedi_reabrir: ["auditoria"],
+  plano_despacho: ["auditoria"], recibo_tienda: ["tienda"] };
 export const seccionesDeAccion = (a) => a.tipo === "ajuste"
   ? [({ compras: "compra", recibos: "recibo", despachos: "despacho" })[a.coleccion]] : permisos[a.tipo] || [];
 const tabla = "fruver_operaciones";
 
-export function rutasOperaciones({ supabase, pool, inventario, calcular = calcularSugerido, leerEnvios = enviosEntre }) {
+export function rutasOperaciones({ supabase, pool, inventario, calcular = calcularSugerido, leerEnvios = enviosEntre,
+  catalogo = consultarCatalogoFruver, proveedoresSiesa = null, flujoEntrada = null, historialProveedores = null }) {
   const router = express.Router();
+  const verificarNits = crearVerificadorNit(proveedoresSiesa);
+  const historial = historialProveedores || (pool ? crearHistorialProveedores({ pool }) : null);
   const manejar = (accion) => async (req, res) => {
     try { await accion(req, res); }
     catch (error) {
@@ -32,11 +44,36 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
     const filas = await supabase.select(tabla, { select: "*", fecha_entrega: `eq.${entrega}` });
     const operacion = filas[0] || null;
     if (req.fruverSeccion === "recibo") {
-      return res.json({ ok: true, data: operacion ? { version: operacion.version, estado: vistaRecibo(operacion.estado) } : null });
+      return res.json({ ok: true, data: operacion ? { version: operacion.version, estado: vistaRecibo(operacion.estado),
+        diaCerrado: !!operacion.estado.cierreDia?.cerrado } : null });
+    }
+    // La sede cuenta a ciegas: nunca el estado completo (trae costos y lo despachado).
+    if (req.fruverSeccion === "tienda") {
+      const bodega = req.query.bodega == null ? null : String(req.query.bodega).trim();
+      if (bodega !== null && (!bodega || bodega.length > 100)) throw new ErrorPublico("Seleccione una sede válida.", 400);
+      return res.json({ ok: true, data: operacion ? { version: operacion.version, ...vistaTienda(operacion.estado, bodega) } : null });
     }
     res.json({ ok: true, data: operacion ? { ...operacion, alertas: alertasEstado(operacion.estado),
-      ...(["despacho", "auditoria"].includes(req.fruverSeccion) && { reporteDespacho: reporteDespacho(operacion.estado) }),
-      ...(req.fruverSeccion === "auditoria" && { facturas: facturasProveedores(operacion.estado) }) } : null });
+      ...(["despacho", "auditoria"].includes(req.fruverSeccion) && { reporteDespacho: reporteDespacho(operacion.estado),
+        camiones: resumenCamiones(operacion.estado), planos: resumenPlanos(operacion.estado) }),
+      ...(req.fruverSeccion === "auditoria" && { facturas: facturasProveedores(operacion.estado), recibosTienda: auditoriaRecibosTienda(operacion.estado),
+        envioEntrada: flujoEntrada?.modo() || "apagado" }) } : null });
+  }));
+  // Productos de fruver para el conteo del CEDI: cualquiera puede haber quedado, no solo los pedidos hoy.
+  router.get("/catalogo", manejar(async (req, res) => {
+    if (req.fruverSeccion !== "auditoria") throw new ErrorPublico("No tiene permiso para consultar el catálogo.", 403);
+    res.json({ ok: true, data: { items: await catalogo({ pool }) } });
+  }));
+  // Proveedor sugerido: a quién le compra el CEDI cada producto. Si la réplica falla, Compra sigue sin sugerencias.
+  router.get("/historial-proveedores", manejar(async (req, res) => {
+    if (req.fruverSeccion !== "compra") throw new ErrorPublico("No tiene permiso para consultar el historial de compras.", 403);
+    if (!historial) return res.json({ ok: true, data: { porItem: {}, aviso: "El historial de compras no está configurado." } });
+    try {
+      res.json({ ok: true, data: await historial() });
+    } catch (error) {
+      console.error("[compra] no se pudo leer el historial de proveedores:", error.message);
+      res.json({ ok: true, data: { porItem: {}, aviso: "No se pudo consultar a quién se le ha comprado cada producto. Elija el proveedor a mano." } });
+    }
   }));
   router.get("/proveedores", manejar(async (req, res) => {
     if (req.fruverSeccion !== "compra") throw new ErrorPublico("No tiene permiso para consultar portafolios.", 403);
@@ -44,6 +81,7 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
     if (item !== null && (!item || item.length > 100)) throw new ErrorPublico("Seleccione un producto válido.", 400);
     // Se usa el contrato del directorio existente, sin depender de su tabla privada.
     const proveedores = [];
+    const siesa = await nitsDeSiesa(proveedoresSiesa);
     for (let pagina = 1; ; pagina += 1) {
       const lista = await supabase.rpc("fruver_listar_proveedores", { p_buscar: "", p_pagina: pagina });
       if (!Array.isArray(lista?.proveedores) || !Number.isFinite(lista.total) || !lista.porPagina) {
@@ -56,6 +94,8 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
           if (!ficha?.datos || !Array.isArray(ficha.productos)) throw new ErrorPublico("El portafolio de un proveedor no se pudo consultar.", 502);
           if (item === null ? ficha.productos.length > 0 : productoProveedor(ficha, item)) {
           proveedores.push({ nit: ficha.datos.nit, nombre: ficha.datos.nombre_comercial || ficha.datos.razon_social,
+            // null = no se pudo preguntar a SIESA; el front solo excluye los false.
+            enSiesa: siesa ? siesa.has(String(ficha.datos.nit).trim()) : null,
             productos: ficha.productos.map((p) => ({
               referencia: p.referencia_producto, descripcion: p.descripcion_producto, um: p.unidad_medida,
             })) });
@@ -86,16 +126,23 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
       if (accion.tipo === "recibo_ciego" && !Array.isArray(previos[0].evento?.resumen)) {
         throw new ErrorPublico("El recibo está guardado, pero no se pudo recuperar su resumen. Consulte Seguimiento.", 409);
       }
-      if (accion.tipo === "despachos" && !Array.isArray(previos[0].evento?.reporteDespacho)) {
+      if (["despachos", "despacho_producto"].includes(accion.tipo) && !Array.isArray(previos[0].evento?.reporteDespacho)) {
         throw new ErrorPublico("El despacho está guardado, pero no se pudo recuperar su reporte. Consulte Seguimiento.", 409);
       }
       return res.json({ ok: true, data: { guardado: true, repetido: true,
         ...(accion.tipo === "recibo_ciego" && { resumen: previos[0].evento.resumen }),
-        ...(accion.tipo === "despachos" && { reporteDespacho: previos[0].evento.reporteDespacho, siesaEstado: "pendiente_conector" }) } });
+        ...(["despachos", "despacho_producto"].includes(accion.tipo) && { reporteDespacho: previos[0].evento.reporteDespacho, siesaEstado: "pendiente_conector" }) } });
     }
     const filas = await supabase.select(tabla, { select: "*", fecha_entrega: `eq.${entrega}` });
     const actual = filas[0];
     if ((actual?.version || 0) !== accion.version) throw new ErrorPublico("Otra persona registró cambios. Recargue antes de continuar.", 409);
+    revisarDiaAbierto(actual?.estado, accion);
+    if (accion.tipo === "entrada_siesa_enviar") {
+      if (!actual) throw new ErrorPublico("Todavía no hay operación para esta entrega.", 409);
+      if (!flujoEntrada) throw new ErrorPublico("El envío a SIESA no está configurado en este servidor.", 503);
+      const data = await flujoEntrada.enviar({ entrega, actual, accion, usuario: req.usuario.email, usuarioId: req.usuario.userId || null });
+      return res.status(201).json({ ok: true, data });
+    }
     let estado;
     let evento;
     if (["abrir", "pedidos"].includes(accion.tipo)) {
@@ -106,20 +153,30 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
       const datos = await calcular({ pool, inventario, entrega, dias: 1 });
       const base = baseDeCompra(aplicarEnvios(datos, envios));
       if (!base.items.length) throw new ErrorPublico("No hay productos comprables en los pedidos enviados.", 400);
+      const conteo = await buscarConteoAnterior(supabase, entrega);
+      const origenAntes = actual?.estado.base.inventarioOrigen;
       if (actual) {
         for (const p of base.items) {
           const anterior = actual.estado.base.items.find((i) => i.item === p.item);
           if (anterior) {
             p.acopioDisponible = anterior.acopioDisponible;
+            if (Object.hasOwn(anterior, "acopioSiesa")) p.acopioSiesa = anterior.acopioSiesa;
             p.comprar = p.acopioDisponible == null ? null : Math.max(0, p.pedidoTiendas - p.acopioDisponible);
           }
         }
         for (const p of actual.estado.base.items) if (!base.items.some((i) => i.item === p.item)) base.items.push(p);
         base.inventarioEn = actual.estado.base.inventarioEn;
+        if (origenAntes) base.inventarioOrigen = origenAntes;
       }
+      // El conteo físico del cierre anterior manda sobre SIESA; si se cerró después de abrir, se adopta al recargar.
+      if (conteo) usarConteo(base, conteo);
+      else base.inventarioOrigen ||= { tipo: "siesa", consultadoEn: base.inventarioEn };
+      const conteoNuevo = conteo && !(origenAntes?.tipo === "conteo" && origenAntes.entrega === conteo.entrega
+        && origenAntes.cerradoEn === conteo.cerradoEn);
       estado = actual ? { ...actual.estado, base } : { base, compras: [], recibos: [], despachos: [] };
       evento = { antes: actual?.estado.base || null, despues: base, alertas: alertasEstado(estado),
-        motivo: actual ? "Actualización de pedidos; se conserva el inventario inicial" : "Apertura con pedidos e inventario del acopio" };
+        motivo: conteoNuevo ? `${actual ? "Actualización de pedidos" : "Apertura"} con el conteo físico del CEDI del cierre de la entrega ${conteo.entrega}`
+          : actual ? "Actualización de pedidos; se conserva el inventario inicial" : "Apertura con pedidos e inventario del acopio según SIESA" };
     } else if (accion.tipo === "compras") {
       if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
       const nits = [...new Set(accion.lineas.map((l) => leerNit(l.nit)))];
@@ -129,20 +186,48 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
         const fichas = await Promise.all(lote.map((nit) => supabase.rpc("fruver_ficha_proveedor", { p_nit: nit })));
         lote.forEach((nit, indice) => proveedores.set(nit, fichas[indice]));
       }
+      await verificarNits(nits, new Map([...proveedores].map(([nit, f]) => [nit, f?.datos?.nombre_comercial || f?.datos?.razon_social])));
       ({ estado, evento } = aplicarCompras(actual.estado, accion.lineas, proveedores));
     } else if (accion.tipo === "despachos") {
       if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
       ({ estado, evento } = aplicarDespachos(actual.estado, accion));
+    } else if (accion.tipo === "cierre_camion") {
+      if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
+      ({ estado, evento } = aplicarCierreCamion(actual.estado, accion, req.usuario.email));
+      evento.alertas = alertasEstado(estado);
+    } else if (accion.tipo === "recibo_tienda") {
+      if (!actual) throw new ErrorPublico("Todavía no hay operación para esta entrega.", 409);
+      ({ estado, evento } = aplicarReciboTienda(actual.estado, accion, req.usuario.email));
+    } else if (accion.tipo === "plano_despacho") {
+      if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
+      ({ estado, evento } = aplicarPlanoDespacho(actual.estado, accion, { entrega, usuario: req.usuario.email }));
+    } else if (accion.tipo === "despacho_producto") {
+      if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
+      ({ estado, evento } = aplicarDespachoProducto(actual.estado, accion));
     } else if (accion.tipo === "recibo_ciego") {
       if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
       ({ estado, evento } = aplicarReciboCiego(actual.estado, accion.lineas, accion.nit));
     } else if (accion.tipo === "recibo_novedades") {
       if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
       ({ estado, evento } = aplicarNovedadesRecibo(actual.estado, accion, req.usuario.email));
+    } else if (accion.tipo === "entrada_siesa") {
+      if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
+      ({ estado, evento } = aplicarEntradaSiesa(actual.estado, accion, { entrega, usuario: req.usuario.email }));
+    } else if (["conteo_cedi", "conteo_cedi_reabrir"].includes(accion.tipo)) {
+      if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
+      ({ estado, evento } = accion.tipo === "conteo_cedi"
+        ? aplicarConteo(actual.estado, accion, req.usuario.email) : reabrirConteo(actual.estado, accion, req.usuario.email));
+      evento.alertas = alertasEstado(estado);
+    } else if (accion.tipo === "entrada_siesa_anular") {
+      if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
+      ({ estado, evento } = anularEntradaSiesa(actual.estado, accion, req.usuario.email));
     } else {
       if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
       const proveedor = accion.tipo === "compra"
         ? await supabase.rpc("fruver_ficha_proveedor", { p_nit: leerNit(accion.nit) }) : null;
+      if (accion.tipo === "compra") {
+        await verificarNits([leerNit(accion.nit)], new Map([[leerNit(accion.nit), proveedor?.datos?.nombre_comercial || proveedor?.datos?.razon_social]]));
+      }
       ({ estado, evento } = aplicarAccion(actual.estado, accion, proveedor));
     }
     const data = await supabase.rpc("fruver_guardar_operacion", {
@@ -150,11 +235,17 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
       p_solicitud: solicitud, p_evento: { ...evento, tipo: accion.tipo, usuario: req.usuario.email, usuario_id: req.usuario.userId || null },
     });
     const resultado = accion.tipo === "recibo_ciego" ? { guardado: true, resumen: evento.resumen }
-      : accion.tipo === "despachos" ? { guardado: true, reporteDespacho: evento.reporteDespacho, siesaEstado: "pendiente_conector" } : data;
+      : ["despachos", "despacho_producto"].includes(accion.tipo) ? { guardado: true, reporteDespacho: evento.reporteDespacho, siesaEstado: "pendiente_conector" } : data;
     res.status(201).json({ ok: true, data: resultado });
   }));
+  // Seguimiento SIESA: todas las entradas de un rango, con cada intento y lo que contestó SIESA. Solo Auditoría.
+  router.get("/seguimiento-siesa", manejar(async (req, res) => {
+    if (req.fruverSeccion !== "auditoria") throw new ErrorPublico("El seguimiento SIESA es de Auditoría.", 403);
+    const rango = leerRango(req.query);
+    res.json({ ok: true, data: { ...(await consultarSeguimiento(supabase, rango)), envioEntrada: flujoEntrada?.modo() || "apagado" } });
+  }));
   router.get("/historial", manejar(async (req, res) => {
-    if (req.fruverSeccion === "recibo") throw new ErrorPublico("El historial completo se consulta en Seguimiento.", 403);
+    if (["recibo", "tienda"].includes(req.fruverSeccion)) throw new ErrorPublico("El historial completo se consulta en Seguimiento.", 403);
     const entrega = leerEntrega(req.query.entrega);
     const pagina = Number(req.query.pagina || 1);
     if (!Number.isSafeInteger(pagina) || pagina < 1 || pagina > 100000) throw new ErrorPublico("La página no es válida.", 400);

@@ -2,7 +2,7 @@
 
 import { respuestaEnvio } from "./reglas.js";
 
-const SELECT = "id,bodega,sede_nombre,fecha_entrega,dias,enviado_por,enviado_en,"
+const SELECT = "id,bodega,sede_nombre,fecha_entrega,dias,enviado_por,enviado_en,parametros,"
   + "fruver_envio_lineas(item,descripcion,subgrupo,um,sugerido,cantidad,origen,disponible,venta_esperada,merma,ultimo_precio)";
 
 /** Guarda el pedido y devuelve cómo quedó. Falla con PEDIDO_YA_ENVIADO si la sede ya envió. */
