@@ -49,7 +49,7 @@ Ruta: `https://merkahorro.com/automatizacion-fruver`. Cada sección tiene su per
    Para pedir un producto que la sede no vende: "¿Falta un producto?" al final de la lista.
 4. **Envía.** Al final: el resumen y **Enviar pedido**. Pide confirmar ("Después de enviarlo no se puede cambiar"). No deja enviar si falta una cantidad o si no hay nada para pedir.
 
-Extras: buscar, ver "Todos / En el pedido / Mis cambios", y la cuenta de cada producto al tocar su nombre. Lo que el líder cambia queda guardado en su navegador hasta que envía: si cierra la página, al volver lo encuentra igual.
+Extras: buscar, ver "Todos / En el pedido / Mis cambios", y la cuenta de cada producto al tocar su nombre. Lo que el líder cambia se guarda solo en el servidor hasta que envía (`fruver_borradores_sugerido`, `sql/009`; Líderes, 2026-11-27: «podrían cambiar de equipo»): si cierra la página o entra desde otro equipo con la misma sede y fecha de entrega, lo encuentra igual. Se guarda un momento después de que deja de escribir, con una copia en el navegador por si el servidor no responde. Cada guardado lleva la versión que tenía la pantalla: una pestaña vieja no pisa lo escrito en otro equipo (409 → carga lo último y avisa). Al enviar, el backend borra el borrador.
 
 Ya enviado, la sección muestra el pedido en solo lectura: quién lo envió, a qué hora, y cada producto con su cambio.
 
@@ -244,8 +244,8 @@ Tablas en el Supabase de la intranet (`sql/002_pedidos_enviados.sql`):
 | Costo en la compra | Casi todas las compras quedan con costo pendiente; Cumplimiento pondera con el último costo de SIESA. |
 | **Correr `sql/007_novedades_sede.sql` antes del deploy** | Sin ella, Averías y transformaciones falla al consultar y al reportar (§6.7). |
 | **Correr `sql/008_margen_venta.sql` antes del deploy** y asignar `/automatizacion-fruver/margen` | Sin ella, Margen de venta no consulta ni guarda (§6.8). |
+| **Correr `sql/009_borrador_sugerido.sql` antes del deploy** | Sin ella, el sugerido de la sede avisa «No se pudo traer del servidor…» y el borrador queda solo en el navegador (como antes). Enviar el pedido sigue funcionando. |
 | Dos NIT del directorio no están en SIESA | `1036640587` «EL WEY» (¿real? → Contabilidad lo crea) y `1111` «aa» (parece de prueba → quitarle el portafolio). Ninguna compra los usa. Compra ya no los muestra (§6.10). |
-| Separar una factura de un proveedor | Tomás deja partir lo recibido de un proveedor en dos facturas. Acá hay una entrada por NIT y entrega: confirmar con Viviana si un proveedor entrega dos facturas el mismo día. |
 | Niveles de servicio | Tomás tiene un informe en Python (`analitica/`) de una ventana fija (10–18 nov). Parte ya está en Asertividad y Cumplimiento; falta decidir qué indicadores pasar a pantalla. |
 
 ### 6.1 Entrada de almacén a SIESA desde el recibo — envío hecho, APAGADO (2026-11-24)

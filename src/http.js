@@ -24,6 +24,7 @@ const MENSAJES_BASE = {
   NOVEDADES_CERRADAS: { status: 409, error: "Auditoría ya generó el plano de este día: el panel está cerrado. Si falta algo, avise a Auditoría." },
   NOVEDAD_NO_EXISTE: { status: 404, error: "Ese reporte no existe o es de otra sede. Actualice la pantalla." },
   SOLICITUD_REUTILIZADA: { status: 409, error: "El identificador ya corresponde a otro reporte. Actualice la pantalla e intente de nuevo." },
+  BORRADOR_DESACTUALIZADO: { status: 409, error: "El pedido se cambió desde otro equipo. Se cargó lo último que quedó guardado." },
 };
 
 export function respuestaError(response, error, mensaje) {

@@ -28,7 +28,7 @@ import { crearSupabaseAdmin } from "./src/config/supabaseAdmin.js";
 import { manejadorAsertividad } from "./src/asertividad/rutas.js";
 import { manejadorCumplimiento } from "./src/cumplimiento/rutas.js";
 import { cronAutorizado, manejadorFotoSugerido } from "./src/fotos/rutas.js";
-import { rutasEnvio, rutasSeguimiento } from "./src/envios/rutas.js";
+import { rutasBorrador, rutasEnvio, rutasSeguimiento } from "./src/envios/rutas.js";
 import { manejadorCompra, manejadorSugerido } from "./src/pedidos/rutas.js";
 import { crearClienteInventario } from "./src/siesa/inventario.js";
 import { rutasProveedores } from "./src/proveedores/rutas.js";
@@ -158,6 +158,8 @@ const acceso = (ruta) => requiereModulo(ruta, { modo, resolverAcceso });
 // Sugerido por sede (los líderes): el cálculo, y ver/enviar el pedido de la sede.
 app.get("/api/fruver/sugerido", acceso(RUTAS.sugerido), manejadorSugerido({ pool, inventario }));
 app.use("/api/fruver/sugerido/envio", acceso(RUTAS.sugerido), rutasEnvio({ supabase }));
+// Lo que lleva escrito el líder, para seguir en otro equipo (sql/009_borrador_sugerido.sql).
+app.use("/api/fruver/sugerido/borrador", acceso(RUTAS.sugerido), rutasBorrador({ supabase }));
 
 // Compra (compras): el cálculo con lo que enviaron las sedes encima.
 app.get("/api/fruver/pedidos/sugerido", acceso(RUTAS.compra), manejadorCompra({ pool, inventario, supabase }));
