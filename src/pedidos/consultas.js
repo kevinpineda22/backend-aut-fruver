@@ -66,6 +66,31 @@ export function desplegarVentas(filas, desde) {
   })));
 }
 
+/**
+ * Unidades de fruver por producto y día, sumadas TODAS las sedes (sin el
+ * acopio): con esto se calcula el factor de temporada del año pasado. Viaja
+ * compacto como `consultarVentas`.
+ */
+export async function consultarVentaConsolidada(pool, { desde, hasta, excluir }) {
+  const { rows } = await pool.query(
+    `WITH dia AS (
+       SELECT item, fecha, SUM(unidades) AS unidades
+         FROM ${S}.ventas_pdv_resumen_item_diario
+        WHERE grupo = $3 AND fecha >= $1::date AND fecha <= $2::date AND bodega <> $4
+        GROUP BY 1, 2
+     )
+     SELECT item, array_agg(fecha - $1::date ORDER BY fecha) AS dias, array_agg(round(unidades, 3)::float8 ORDER BY fecha) AS unidades
+       FROM dia GROUP BY 1`,
+    [desde, hasta, GRUPO_FRUVER, excluir],
+  );
+  const base = Date.parse(`${desde}T00:00:00Z`);
+  return rows.flatMap((f) => f.dias.map((dias, i) => ({
+    fecha: new Date(base + dias * 86_400_000).toISOString().slice(0, 10),
+    item: f.item,
+    unidades: f.unidades[i],
+  })));
+}
+
 /** Venta de fruver en plata por día y sede: con esto se aprende el índice de quincena. */
 export async function consultarVentaDiariaFruver(pool, { desde, hasta }) {
   const { rows } = await pool.query(

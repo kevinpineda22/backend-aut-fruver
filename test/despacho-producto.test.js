@@ -42,10 +42,14 @@ test("una sede que no pidió, o un despacho distinto al pedido sin motivo, se re
   assert.equal(aplicarDespachoProducto(estado(), accion([["001", 50]], "Llegó dañado")).estado.despachos.length, 1);
 });
 
-test("con el inventario de SIESA no bloquea: pide motivo", () => {
+test("sin conteo cuenta el inventario de SIESA del acopio (jefe del CEDI, 2026-11-27), y tampoco pasa de ahí", () => {
   const e = estado({ tipo: "siesa" });
-  assert.throws(() => aplicarDespachoProducto(e, accion([["001", 60], ["002", 40]])), /motivo/);
-  assert.equal(aplicarDespachoProducto(e, accion([["001", 60], ["002", 40]], "Había en el acopio")).estado.despachos.length, 2);
+  assert.equal(aplicarDespachoProducto(e, accion([["001", 60], ["002", 40]])).estado.despachos.length, 2, "20 de SIESA + 80 recibidos");
+  assert.throws(() => aplicarDespachoProducto(e, accion([["001", 61], ["002", 40]], "urgente")), /Sin existencias.*inventario de SIESA.*100 KL/);
+  e.base.items[0].acopioDisponible = -20; // SIESA en negativo: cuenta 0
+  assert.throws(() => aplicarDespachoProducto(e, accion([["001", 60], ["002", 40]], "x")), /hay 80 KL/);
+  assert.throws(() => aplicarDespachoProducto(e, accion([["001", 40], ["002", 40]])), /motivo/);
+  assert.equal(aplicarDespachoProducto(e, accion([["001", 40], ["002", 40]], "Llegó menos: reparto proporcional")).estado.despachos.length, 2);
 });
 
 test("con el día cerrado, el despacho por producto también queda en consulta", async () => {

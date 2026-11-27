@@ -105,5 +105,8 @@ export function usarConteo(base, conteo) {
 }
 
 export const inventarioContado = (estado) => estado?.base?.inventarioOrigen?.tipo === "conteo";
-/** Inventario inicial que cuenta para el despacho: solo el contado. El de SIESA no se usa para bloquear. */
-export const inicialContado = (estado, producto) => (inventarioContado(estado) ? producto?.acopioDisponible || 0 : 0);
+/** Inventario inicial del acopio para el despacho: el conteo del cierre anterior si lo hay; si no, el de
+    SIESA (jefe del CEDI, 2026-11-27: el CEDI despacha con el inventario de SIESA y todavía no se sabe
+    cada cuánto se hará el cierre). `acopioDisponible` ya trae uno u otro (usarConteo lo pisa). Un
+    inventario negativo o sin dato en SIESA cuenta como 0. */
+export const inicialDespacho = (_estado, producto) => Math.max(0, Number(producto?.acopioDisponible) || 0);

@@ -17,6 +17,16 @@ export function leerParametros(query, hoy) {
   return { entrega, dias };
 }
 
+/**
+ * Qué tan vieja puede ser la lectura de inventario de SIESA en el sugerido de
+ * las sedes. Leer los ~180 productos tarda hasta 30 s (medido 2026-11-27) y con
+ * 2 minutos casi cada líder que entraba lo esperaba. La pantalla muestra la
+ * hora de la lectura; «Recalcular» manda `fresco=1` y vuelve a leer lo que
+ * tenga más de 1 minuto.
+ */
+export const EDAD_INVENTARIO_SUGERIDO_MS = 15 * 60_000;
+export const EDAD_INVENTARIO_FRESCO_MS = 60_000;
+
 /** Antes de la hora de publicación no se calcula: es un estado normal, no un error. */
 const enEspera = (response) => response.json({ ok: true, data: { espera: true, publicaA: HORA_PUBLICACION_TEXTO } });
 
@@ -32,7 +42,11 @@ export function manejadorSugerido({ pool, inventario, reloj = ahoraColombia }) {
     const parametros = leerParametros(request.query, hoy);
     if (parametros.error) return response.status(400).json({ ok: false, error: parametros.error });
     try {
-      const data = await calcularSugerido({ pool, inventario, ...parametros });
+      const fresco = request.query.fresco === "1";
+      const data = await calcularSugerido({
+        pool, inventario, ...parametros,
+        maxEdadInventarioMs: fresco ? EDAD_INVENTARIO_FRESCO_MS : EDAD_INVENTARIO_SUGERIDO_MS,
+      });
       return response.json({ ok: true, data });
     } catch (error) {
       return respuestaError(response, error, "No fue posible calcular el pedido sugerido.");

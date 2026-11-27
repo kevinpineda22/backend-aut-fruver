@@ -137,6 +137,31 @@ describe("cliente de inventario", () => {
     assert.equal(r.porItem.get("1").size, 0);
   });
 
+  it("la hora del inventario es la de la lectura más vieja y la edad máxima la pide quien consulta (2026-11-27)", async () => {
+    let reloj = Date.parse("2026-11-27T17:00:00Z");
+    let llamadas = 0;
+    const cliente = crearClienteInventario({
+      env, ahora: () => reloj,
+      fetchImpl: async () => { llamadas += 1; return respuesta(200, [{ f150_id: "00301", f400_cant_existencia_1: 10 }]); },
+    });
+    await cliente.consultar(["1"]);
+    reloj += 5 * 60_000; // 5 minutos después
+    const sugerido = await cliente.consultar(["1"], { maxEdadMs: 15 * 60_000 });
+    assert.equal(llamadas, 1); // sirvió la lectura de hace 5 minutos…
+    assert.equal(sugerido.consultadoEn, "2026-11-27T17:00:00.000Z"); // …y lo dice: no "ahora"
+    await cliente.consultar(["1"]); // Compra: 2 minutos
+    assert.equal(llamadas, 2);
+  });
+
+  it("dos consultas a la vez no leen dos veces el mismo producto", async () => {
+    let llamadas = 0;
+    const cliente = crearClienteInventario({
+      env, fetchImpl: async () => { llamadas += 1; await new Promise((r) => setTimeout(r, 5)); return respuesta(200, []); },
+    });
+    await Promise.all([cliente.consultar(["1", "2"]), cliente.consultar(["1", "2"])]);
+    assert.equal(llamadas, 2);
+  });
+
   it("pregunta en el host raíz, no bajo el path de Connekta", async () => {
     let url = "";
     const cliente = crearClienteInventario({ env, fetchImpl: async (u) => { url = u; return respuesta(200, []); } });

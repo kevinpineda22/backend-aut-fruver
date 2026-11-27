@@ -49,17 +49,19 @@ test("rechaza un producto que no se le compró a ese proveedor", () => {
   assert.throws(() => aplicarReciboCiego(estado(), a.lineas, a.nit), /disponible para recibir de este proveedor/);
 });
 
-test("la vista del recibo lista proveedores y productos, sin cantidades compradas", () => {
-  const v = vistaRecibo(estado());
+test("la vista del recibo lista proveedores, productos y lo que se le pidió a cada uno, sin costos (reunión 2026-11-25)", () => {
+  const e = estado();
+  e.compras.push({ id: id(4), item: "10", nit: "900", proveedor: "Agro A", cantidad: 15.5, costo: 2500 });
+  const v = vistaRecibo(e);
   assert.deepEqual(v.proveedores, [
-    { nit: "900", nombre: "Agro A", items: ["10", "20"], recibidoHoy: [] },
-    { nit: "800", nombre: "Agro B", items: ["10"], recibidoHoy: [] },
+    { nit: "900", nombre: "Agro A", items: ["10", "20"], pedido: { 10: 75.5, 20: 50 }, recibidoHoy: [] },
+    { nit: "800", nombre: "Agro B", items: ["10"], pedido: { 10: 40 }, recibidoHoy: [] },
   ]);
-  assert.ok(!JSON.stringify(v.base).includes("comprar"), "el recibo a ciegas no puede mostrar lo comprado");
+  assert.ok(!JSON.stringify(v.base).includes("comprar"), "el total a comprar de todos los proveedores no se muestra");
   assert.ok(!JSON.stringify(v).includes("costo"));
 });
 
-test("la vista del recibo muestra lo ya recibido hoy de cada proveedor con la hora, nunca lo comprado", () => {
+test("la vista del recibo muestra lo ya recibido hoy de cada proveedor con la hora", () => {
   const a = accion("900", [{ solicitud: id(101), item: "20", cantidad: 50 }]);
   const { estado: e1 } = aplicarReciboCiego(estado(), a.lineas, a.nit, new Date("2026-11-24T11:02:00Z"));
   const b = accion("900", [{ solicitud: id(102), item: "10", cantidad: 30 }]);
@@ -74,5 +76,5 @@ test("la vista del recibo muestra lo ya recibido hoy de cada proveedor con la ho
   ]);
   assert.deepEqual(v.proveedores.find((p) => p.nit === "800").recibidoHoy, []);
   assert.ok(!JSON.stringify(v.proveedores).includes("comprar"));
-  assert.ok(!JSON.stringify(agroA).includes("60"), "no puede filtrarse la cantidad comprada");
+  assert.deepEqual(agroA.pedido, { 10: 60, 20: 50 }, "lo pedido a este proveedor, para no recibir de más");
 });

@@ -17,7 +17,11 @@
    - Valor_bruto: el TOTAL del renglón sin impuestos (cantidad × costo), no el
      unitario: 139 KL × 4.200 = 583.800 en la CEA-00360164.
    - "Camtidad": así, mal escrito. Es el nombre que define el conector; con la
-     ortografía correcta SIESA lo ignora. */
+     ortografía correcta SIESA lo ignora.
+   - Valor_bruto en PESOS ENTEROS. SIESA rechaza un valor con más decimales que
+     la moneda (2026-11-25, primer envío real: 80 kg × costo promedio =
+     379.274,611 → «La cantidad de decimales del valor bruto deben ser iguales a
+     la cantidad de decimales de la moneda»). La cantidad sí lleva decimales. */
 
 export const CONECTOR_ENTRADA = Object.freeze({ id: "263231", nombre: "Entrada_Compras_Merkahorro" });
 export const ENTRADA_FRUVER = Object.freeze({
@@ -26,6 +30,12 @@ export const ENTRADA_FRUVER = Object.freeze({
 export const LARGO_FACTURA = 12; // f451_num_docto_referencia
 
 const decimal = (n) => String(Number((Math.round((n + Number.EPSILON) * 10000) / 10000).toFixed(4)));
+const pesos = (n) => String(Math.round(Number(n)));
+
+/** Las entradas aprobadas antes del arreglo guardaron el valor con decimales: se corrige al enviar. */
+export function valorEnPesos(payload) {
+  return { ...payload, Movimientos: (payload?.Movimientos || []).map((m) => ({ ...m, Valor_bruto: pesos(m.Valor_bruto) })) };
+}
 
 export class ErrorEntrada extends Error {}
 
@@ -46,7 +56,8 @@ export const fechaCompacta = (iso) => String(iso).replaceAll("-", "");
  * @param {string} p.proveedor  nombre, va en las notas
  * @param {string} p.factura    N.º de factura (≤ 12)
  * @param {string} p.fecha      AAAA-MM-DD, fecha del recibo
- * @param {Array<{item, um, cantidad, valor}>} p.lineas  cantidad RECIBIDA y valor total del renglón
+ * @param {Array<{item, um, cantidad, valor}>} p.lineas  cantidad RECIBIDA y valor total del renglón. Un ítem
+ *   puede venir en dos renglones si se compró a dos costos: cada compra entra con su costo (Contabilidad, 2026-11-27).
  * @returns {{ Documentos: object[], Movimientos: object[] }}
  */
 export function armarEntradaAlmacen({ nit, proveedor, factura, fecha, lineas }) {
@@ -60,9 +71,6 @@ export function armarEntradaAlmacen({ nit, proveedor, factura, fecha, lineas }) 
     if (!/^\d{1,7}$/.test(String(l.item || ""))) throw new ErrorEntrada(`El ítem ${l.item} no tiene un código SIESA válido.`);
     if (!l.um) throw new ErrorEntrada(`El ítem ${l.item} no tiene unidad de medida.`);
     if (!(Number.isFinite(l.valor) && l.valor >= 0)) throw new ErrorEntrada(`El ítem ${l.item} no tiene costo.`);
-  }
-  if (new Set(renglones.map((l) => String(l.item))).size !== renglones.length) {
-    throw new ErrorEntrada("Hay productos repetidos en la entrada.");
   }
   return {
     Documentos: [{
@@ -82,7 +90,7 @@ export function armarEntradaAlmacen({ nit, proveedor, factura, fecha, lineas }) 
       CO_movimiento: t.coMovimiento,
       Unidad_medida: String(l.um).trim().toUpperCase(),
       Camtidad: decimal(l.cantidad),
-      Valor_bruto: decimal(l.valor),
+      Valor_bruto: pesos(l.valor),
       ITEM: String(l.item),
       Unidad_negocio: t.unidadNegocio,
     })),

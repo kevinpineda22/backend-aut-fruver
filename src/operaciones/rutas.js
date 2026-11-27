@@ -9,7 +9,7 @@ import { aplicarPlanoDespacho, resumenPlanos } from "./planoDespacho.js";
 import { aplicarReciboTienda, auditoriaRecibosTienda, vistaTienda } from "./reciboTienda.js";
 import { consultarSeguimiento, leerRango } from "./seguimientoSiesa.js";
 import { aplicarConteo, buscarConteoAnterior, reabrirConteo, revisarDiaAbierto, usarConteo } from "./cierreDia.js";
-import { leerNit } from "../proveedores/reglas.js";
+import { contactoPedidoDe, contactosDeFicha, leerNit } from "../proveedores/reglas.js";
 import { crearVerificadorNit, nitsDeSiesa } from "./nitSiesa.js";
 import { crearHistorialProveedores } from "./historialProveedores.js";
 import { alertasEstado, anularEntradaSiesa, aplicarAccion, aplicarCompras, aplicarDespachoProducto, aplicarDespachos, aplicarEntradaSiesa, aplicarNovedadesRecibo, aplicarReciboCiego, baseDeCompra, facturasProveedores, leerAccion, leerEntrega, productoProveedor, reporteDespacho, vistaRecibo } from "./reglas.js";
@@ -18,7 +18,9 @@ import { alertasEstado, anularEntradaSiesa, aplicarAccion, aplicarCompras, aplic
    COSTOS: un `ajuste` (cantidades) nunca le corresponde, aunque lo intente. */
 const permisos = { abrir: ["compra"], pedidos: ["compra"], compra: ["compra"], compras: ["compra"], costo: ["compra", "auditoria"],
   recibo: ["recibo"], recibo_ciego: ["recibo"], recibo_novedades: ["recibo"], despacho: ["despacho"], despachos: ["despacho"], despacho_producto: ["despacho"], cierre_camion: ["despacho"],
-  entrada_siesa: ["auditoria"], entrada_siesa_anular: ["auditoria"], entrada_siesa_enviar: ["auditoria"], conteo_cedi: ["auditoria"], conteo_cedi_reabrir: ["auditoria"],
+  entrada_siesa: ["auditoria"], entrada_siesa_anular: ["auditoria"], entrada_siesa_enviar: ["auditoria"],
+  // Cierre del día: módulo propio (reunión 2026-11-25) para quien cuenta en el CEDI; Auditoría lo sigue viendo.
+  conteo_cedi: ["auditoria", "cierre"], conteo_cedi_reabrir: ["auditoria", "cierre"],
   plano_despacho: ["auditoria"], recibo_tienda: ["tienda"] };
 export const seccionesDeAccion = (a) => a.tipo === "ajuste"
   ? [({ compras: "compra", recibos: "recibo", despachos: "despacho" })[a.coleccion]] : permisos[a.tipo] || [];
@@ -47,6 +49,10 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
       return res.json({ ok: true, data: operacion ? { version: operacion.version, estado: vistaRecibo(operacion.estado),
         diaCerrado: !!operacion.estado.cierreDia?.cerrado } : null });
     }
+    // Quien cuenta el CEDI escribe lo que ve: solo su conteo, nunca costos ni un "teórico".
+    if (req.fruverSeccion === "cierre") {
+      return res.json({ ok: true, data: operacion ? { version: operacion.version, estado: { cierreDia: operacion.estado.cierreDia || null } } : null });
+    }
     // La sede cuenta a ciegas: nunca el estado completo (trae costos y lo despachado).
     if (req.fruverSeccion === "tienda") {
       const bodega = req.query.bodega == null ? null : String(req.query.bodega).trim();
@@ -61,7 +67,7 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
   }));
   // Productos de fruver para el conteo del CEDI: cualquiera puede haber quedado, no solo los pedidos hoy.
   router.get("/catalogo", manejar(async (req, res) => {
-    if (req.fruverSeccion !== "auditoria") throw new ErrorPublico("No tiene permiso para consultar el catálogo.", 403);
+    if (!["auditoria", "cierre"].includes(req.fruverSeccion)) throw new ErrorPublico("No tiene permiso para consultar el catálogo.", 403);
     res.json({ ok: true, data: { items: await catalogo({ pool }) } });
   }));
   // Proveedor sugerido: a quién le compra el CEDI cada producto. Si la réplica falla, Compra sigue sin sugerencias.
@@ -93,7 +99,10 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
         for (const ficha of fichas) {
           if (!ficha?.datos || !Array.isArray(ficha.productos)) throw new ErrorPublico("El portafolio de un proveedor no se pudo consultar.", 502);
           if (item === null ? ficha.productos.length > 0 : productoProveedor(ficha, item)) {
+          const pedido = contactoPedidoDe(contactosDeFicha(ficha));
           proveedores.push({ nit: ficha.datos.nit, nombre: ficha.datos.nombre_comercial || ficha.datos.razon_social,
+            // A quién mandarle la imagen del pedido por WhatsApp (contacto de pedidos del módulo Proveedores).
+            contactoPedido: pedido ? { nombre: pedido.nombre_contacto, telefono: pedido.telefono } : null,
             // null = no se pudo preguntar a SIESA; el front solo excluye los false.
             enSiesa: siesa ? siesa.has(String(ficha.datos.nit).trim()) : null,
             productos: ficha.productos.map((p) => ({
@@ -234,7 +243,8 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
       p_entrega: entrega, p_version: accion.version, p_estado: estado,
       p_solicitud: solicitud, p_evento: { ...evento, tipo: accion.tipo, usuario: req.usuario.email, usuario_id: req.usuario.userId || null },
     });
-    const resultado = accion.tipo === "recibo_ciego" ? { guardado: true, resumen: evento.resumen }
+    const resultado = req.fruverSeccion === "cierre" ? { guardado: true }
+      : accion.tipo === "recibo_ciego" ? { guardado: true, resumen: evento.resumen }
       : ["despachos", "despacho_producto"].includes(accion.tipo) ? { guardado: true, reporteDespacho: evento.reporteDespacho, siesaEstado: "pendiente_conector" } : data;
     res.status(201).json({ ok: true, data: resultado });
   }));
@@ -245,7 +255,7 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
     res.json({ ok: true, data: { ...(await consultarSeguimiento(supabase, rango)), envioEntrada: flujoEntrada?.modo() || "apagado" } });
   }));
   router.get("/historial", manejar(async (req, res) => {
-    if (["recibo", "tienda"].includes(req.fruverSeccion)) throw new ErrorPublico("El historial completo se consulta en Seguimiento.", 403);
+    if (["recibo", "tienda", "cierre"].includes(req.fruverSeccion)) throw new ErrorPublico("El historial completo se consulta en Seguimiento.", 403);
     const entrega = leerEntrega(req.query.entrega);
     const pagina = Number(req.query.pagina || 1);
     if (!Number.isSafeInteger(pagina) || pagina < 1 || pagina > 100000) throw new ErrorPublico("La página no es válida.", 400);

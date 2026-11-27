@@ -21,6 +21,8 @@ export const NOMBRES_SEDES = {
   "00401": "Girardota Llano",
   "00601": "Las Vegas",
   "00801": "San Juan",
+  // Contabilidad, 2026-11-27: Machado sí recibe fruver del CEDI. Sin lista de precios todavía (nadie la ha pedido).
+  "01201": "Machado",
 };
 
 /** Lista de precios de SIESA de cada tienda (la que cobra la caja). Verificada

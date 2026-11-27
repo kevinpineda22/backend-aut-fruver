@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { ErrorPublico, fechaValida } from "../http.js";
-import { CONECTOR_ENTRADA, ErrorEntrada, armarEntradaAlmacen, leerFactura } from "../siesa/entradaAlmacen.js";
-import { inicialContado, inventarioContado, leerConteo } from "./cierreDia.js";
+import { CONECTOR_ENTRADA, ErrorEntrada, armarEntradaAlmacen, leerFactura, valorEnPesos } from "../siesa/entradaAlmacen.js";
+import { inicialDespacho, inventarioContado, leerConteo } from "./cierreDia.js";
 import { cambiosDesdeCierre, leerCamion } from "./camiones.js";
 import { leerPlano } from "./planoDespacho.js";
 import { leerReciboTienda } from "./reciboTienda.js";
@@ -13,7 +13,11 @@ const motivosCompra = new Set([
   "Stock de seguridad",
   "Producto agotado",
   "Inventario fantasma en el acopio PV009: las existencias registradas no están disponibles físicamente.",
+  // Reunión 2026-11-25. Gemelo: motivosCompra en el front (operacionesVista.js).
+  "Negociación con el proveedor",
+  "Comprar para guardar en el CEDI",
 ]);
+const MENSAJE_MOTIVO_COMPRA = "Seleccione un motivo de compra de la lista: stock de seguridad, producto agotado, inventario fantasma, negociación o guardar en el CEDI.";
 
 /* Motivos de una diferencia en el recibo. El recibo es a ciegas: el motivo se
    pide en el resumen, cuando ya se ve la diferencia, nunca al capturar. */
@@ -45,8 +49,19 @@ export function leerAccion(body) {
   if (["entrada_siesa", "entrada_siesa_anular", "entrada_siesa_enviar"].includes(a.tipo)) {
     if (typeof body.nit !== "string" || !body.nit.trim() || body.nit.length > 100) fallar("Seleccione el proveedor de la entrada.");
     a.nit = body.nit.trim();
+    // Un proveedor puede tener varias entradas (una por factura): enviar y anular dicen cuál.
+    if (body.entrada != null) {
+      if (!uuid(body.entrada)) fallar("La entrada no es válida. Actualice la pantalla.");
+      a.entrada = body.entrada;
+    }
     if (a.tipo === "entrada_siesa") {
       try { a.factura = leerFactura(body.factura); } catch (e) { fallar(e.message); }
+      if (body.compras != null) {
+        if (!Array.isArray(body.compras) || !body.compras.length || body.compras.length > 500
+          || body.compras.some((c) => typeof c !== "string" || !c || c.length > 100)) fallar("Elija las compras de esta factura.");
+        if (new Set(body.compras).size !== body.compras.length) fallar("Hay compras repetidas en la factura.");
+        a.compras = [...body.compras];
+      }
     } else if (a.tipo === "entrada_siesa_anular") {
       if (typeof body.motivo !== "string" || !body.motivo.trim() || body.motivo.length > 500) fallar("Explique por qué anula la aprobación.");
       a.motivo = body.motivo.trim();
@@ -176,12 +191,14 @@ function itemRecibo(estado, recibo) {
 export function vistaRecibo(estado) {
   const proveedores = new Map();
   for (const c of estado.compras.filter((c) => c.cantidad > 0)) {
-    if (!proveedores.has(c.nit)) proveedores.set(c.nit, { nit: c.nit, nombre: c.proveedor, items: [], recibidoHoy: [] });
+    if (!proveedores.has(c.nit)) proveedores.set(c.nit, { nit: c.nit, nombre: c.proveedor, items: [], pedido: {}, recibidoHoy: [] });
     const proveedor = proveedores.get(c.nit);
     if (!proveedor.items.includes(c.item)) proveedor.items.push(c.item);
+    // Lo que se le pidió (reunión 2026-11-25: «mostrar qué producto, ítem y cantidad se le pidió para
+    // no recibir de más»). Hasta ese día el recibo era a ciegas y lo comprado se veía solo al finalizar.
+    proveedor.pedido[c.item] = redondear((proveedor.pedido[c.item] || 0) + c.cantidad);
   }
-  // Lo ya recibido de cada proveedor en esta entrega, con la hora: evita contar dos veces lo que llegó
-  // por partes. NUNCA lo comprado: el recibo sigue a ciegas.
+  // Lo ya recibido de cada proveedor en esta entrega, con la hora: evita contar dos veces lo que llegó por partes.
   for (const r of estado.recibos) {
     const nit = r.nit ?? estado.compras.find((c) => c.id === r.compraId)?.nit;
     const proveedor = proveedores.get(nit);
@@ -267,6 +284,7 @@ export function aplicarNovedadesRecibo(estado, accion, usuario) {
  */
 export function facturasProveedores(estado) {
   const novedades = estado.novedadesRecibo || [];
+  const vigentes = (estado.entradasSiesa || []).filter((e) => e.estado !== "anulada");
   const proveedores = new Map();
   for (const c of estado.compras.filter((c) => c.cantidad > 0)) {
     if (!proveedores.has(c.nit)) proveedores.set(c.nit, { nit: c.nit, proveedor: c.proveedor, lineas: new Map() });
@@ -276,31 +294,63 @@ export function facturasProveedores(estado) {
   }
   return [...proveedores.values()].map(({ nit, proveedor, lineas }) => {
     const resumen = resumenRecibo(estado, [], nit);
+    const delProveedor = vigentes.filter((e) => e.nit === nit);
+    // Las aprobadas antes del 2026-11-27 no guardaban sus compras: cubren todo lo del proveedor.
+    const entradaDeCompra = (id) => delProveedor.find((e) => !e.compras || e.compras.includes(id))?.id || null;
     const filas = [...lineas.entries()].map(([item, compras]) => {
       const p = resumen.find((r) => r.item === item);
       const conCosto = compras.every((c) => c.costo != null);
       const valorComprado = conCosto ? redondear(compras.reduce((s, c) => s + c.costo * c.cantidad, 0)) : null;
       const costoPromedio = conCosto && p.comprado > 0 ? valorComprado / p.comprado : null;
       const novedad = novedades.find((n) => n.nit === nit && n.item === item);
-      return { item, descripcion: p.descripcion, um: p.um, compras, comprado: p.comprado, recibido: p.recibido,
-        diferencia: p.diferencia, valorComprado,
-        valorRecibido: costoPromedio == null ? null : redondear(costoPromedio * p.recibido),
+      // Cada llegada por separado (reunión 2026-11-25: «llegó 2 veces y lo veo unificado»).
+      const recibos = estado.recibos.filter((r) => itemRecibo(estado, r) === item
+        && (r.nit === nit || (r.compraId && compras.some((c) => c.id === r.compraId))))
+        .map((r) => ({ cantidad: r.cantidad, en: r.en || null }))
+        .sort((a, b) => (a.en || "").localeCompare(b.en || ""));
+      // Cada compra con su costo: lo recibido se reparte en el orden en que se compró (repartirRecibido).
+      const repartidas = repartirRecibido(compras, p.recibido).map((c) => ({ ...c,
+        valorRecibido: c.costo == null ? null : redondear(c.costo * c.recibido), entrada: entradaDeCompra(c.id) }));
+      return { item, descripcion: p.descripcion, um: p.um, compras: repartidas, recibos, comprado: p.comprado, recibido: p.recibido,
+        diferencia: p.diferencia, valorComprado, costoPromedio: costoPromedio == null ? null : redondear(costoPromedio),
+        valorRecibido: conCosto ? redondear(repartidas.reduce((s, c) => s + c.valorRecibido, 0)) : null,
         novedad: novedad ? { motivo: novedad.motivo, observacion: novedad.observacion, usuario: novedad.usuario } : null };
     });
     const total = (campo) => filas.some((f) => f[campo] == null) ? null : redondear(filas.reduce((s, f) => s + f[campo], 0));
-    const entrada = entradaVigente(estado, nit);
+    const todas = filas.flatMap((f) => f.compras.map((c) => ({ ...c, item: f.item, descripcion: f.descripcion, um: f.um })));
+    const entradas = delProveedor.map((e) => ({ ...e, desactualizada: !isDeepStrictEqual(movimientosClave(e.payload),
+      claveLineas(e.compras ? lineasDeCompras(todas.filter((c) => e.compras.includes(c.id))) : lineasPromedio(filas))) }));
     return { nit, proveedor, lineas: filas, valorComprado: total("valorComprado"), valorRecibido: total("valorRecibido"),
       costosPendientes: filas.filter((f) => f.valorComprado == null).length,
-      sinMotivo: filas.filter((f) => f.recibido > 0 && diferente(f.recibido, f.comprado) && !f.novedad).length,
-      entrada, entradaDesactualizada: Boolean(entrada) && !isDeepStrictEqual(movimientosClave(entrada.payload),
-        movimientosClave({ Movimientos: lineasEntrada(filas).map((l) => ({ ITEM: String(l.item), Camtidad: l.cantidad, Valor_bruto: l.valor })) })) };
+      sinMotivo: filas.filter(sinMotivoLinea).length,
+      // Lo recibido que todavía no está en ninguna entrada aprobada: lo que falta facturar.
+      pendientes: todas.filter((c) => !c.entrada && c.recibido > 0), entradas,
+      // Para la pantalla anterior (una entrada por proveedor) mientras se despliega la nueva.
+      entrada: entradas[0] || null, entradaDesactualizada: entradas.some((e) => e.desactualizada) };
   }).sort((a, b) => a.proveedor.localeCompare(b.proveedor, "es", { sensitivity: "base" }));
 }
 
+const sinMotivoLinea = (f) => f.recibido > 0 && diferente(f.recibido, f.comprado) && !f.novedad;
+
+/* Cada compra entra con su costo (Contabilidad, 2026-11-27: «son cuentas diferentes, cada uno entra con su
+   costo individual»). El recibo es a ciegas y no dice de cuál compra es cada kilo: lo recibido se reparte en
+   el orden en que se compró. La primera compra se llena primero; lo recibido de más queda en la última. */
+export function repartirRecibido(compras, recibido) {
+  let resta = Math.max(0, Number(recibido) || 0);
+  return compras.map((c, i) => {
+    const toca = i === compras.length - 1 ? resta : Math.min(resta, c.cantidad);
+    resta = redondear(resta - toca);
+    return { ...c, recibido: redondear(toca) };
+  });
+}
+
 /* ── Entrada de almacén a SIESA (conector 263231) ────────────────────────────
-   Viviana aprueba por proveedor cuando la factura cuadra: costos completos y
-   cada diferencia de recibo con su motivo. Va lo RECIBIDO (lo que entró a la
-   bodega), no lo comprado: la diferencia con la factura la cobra Contabilidad.
+   Viviana aprueba UNA ENTRADA POR FACTURA cuando cuadra: costos completos y
+   cada diferencia de recibo con su motivo. Un proveedor puede traer varias
+   facturas el mismo día (Auditoría, 2026-11-27): cada una lleva las compras que
+   ella marca, y lo que no marcó queda pendiente para la siguiente. Va lo
+   RECIBIDO (lo que entró a la bodega), no lo comprado: la diferencia con la
+   factura la cobra Contabilidad.
 
    Estados (2026-11-24). "prueba" = aprobada y SIN enviar (el nombre quedó del
    modo prueba; hay datos guardados con él, por eso no se renombra).
@@ -312,32 +362,65 @@ export function facturasProveedores(estado) {
      preguntar a SIESA, así que reintentar un incierto que sí llegó lo ADOPTA.
    Se anula solo lo que seguro no está en SIESA: prueba o fallido. */
 
-const entradaVigente = (estado, nit) => (estado.entradasSiesa || []).find((e) => e.nit === nit && e.estado !== "anulada") || null;
-const lineasEntrada = (filas) => filas.filter((f) => f.recibido > 0)
-  .map((f) => ({ item: f.item, um: f.um, cantidad: f.recibido, valor: f.valorRecibido }));
+/** La entrada a la que apunta la acción: por su id, o la única vigente del proveedor (pantalla anterior). */
+const entradaDe = (estado, { nit, entrada: id = null }) => {
+  const vigentes = (estado.entradasSiesa || []).filter((e) => e.nit === nit && e.estado !== "anulada");
+  if (id) return vigentes.find((e) => e.id === id) || null;
+  if (vigentes.length > 1) fallar("Ese proveedor tiene varias entradas: actualice la pantalla y elija cuál.", 409);
+  return vigentes[0] || null;
+};
+/* Renglones de la entrada: uno por producto y costo. Dos compras del mismo producto al mismo costo van
+   juntas; a costos distintos, cada una en su renglón con su valor. */
+const lineasDeCompras = (compras) => {
+  const grupos = new Map();
+  for (const c of compras.filter((x) => x.recibido > 0)) {
+    const clave = `${c.item}|${c.costo}`;
+    if (!grupos.has(clave)) grupos.set(clave, { item: c.item, um: c.um, costo: c.costo, cantidad: 0 });
+    const g = grupos.get(clave);
+    g.cantidad = redondear(g.cantidad + c.recibido);
+  }
+  return [...grupos.values()].map((g) => ({ item: g.item, um: g.um, cantidad: g.cantidad,
+    valor: g.costo == null ? null : redondear(g.costo * g.cantidad) }));
+};
+// Como se armaban antes del 2026-11-27 (costo promedio por producto): para saber si una entrada vieja cambió.
+const lineasPromedio = (filas) => filas.filter((f) => f.recibido > 0).map((f) => ({ item: f.item, um: f.um, cantidad: f.recibido,
+  valor: f.valorComprado == null || !(f.comprado > 0) ? null : redondear(f.valorComprado / f.comprado * f.recibido) }));
 // Para saber si lo aprobado sigue igual a lo de hoy: ítem, cantidad y valor, sin importar el formato.
 const movimientosClave = (payload) => (payload?.Movimientos || [])
   .map((m) => [m.ITEM, Math.round(Number(m.Camtidad) * 1000), Math.round(Number(m.Valor_bruto))]).sort();
+const claveLineas = (lineas) => movimientosClave({ Movimientos: lineas.map((l) => ({ ITEM: String(l.item), Camtidad: l.cantidad, Valor_bruto: l.valor })) });
 
 export function aplicarEntradaSiesa(estado, accion, { entrega, usuario }) {
   const nuevo = structuredClone(estado);
   const factura = facturasProveedores(nuevo).find((f) => f.nit === accion.nit);
   if (!factura) fallar("El proveedor no tiene compras en esta entrega.");
-  if (factura.entrada) fallar(`La entrada de ${factura.proveedor} ya está aprobada (factura ${factura.entrada.factura}). Anúlela para aprobarla de nuevo.`, 409);
   const otra = (nuevo.entradasSiesa || []).find((e) => e.estado !== "anulada" && e.factura.toUpperCase() === accion.factura.toUpperCase());
   if (otra) fallar(`La factura ${accion.factura} ya se usó en la entrada de ${otra.proveedor}.`, 409);
-  if (factura.costosPendientes) fallar(`Faltan ${factura.costosPendientes} costos de ${factura.proveedor}. Complételos antes de aprobar.`);
-  if (factura.sinMotivo) fallar(`Hay ${factura.sinMotivo} diferencias de recibo sin motivo. Recibo debe registrarlas antes de aprobar.`);
+  if (!factura.pendientes.length) {
+    fallar(factura.entradas.length
+      ? `Todo lo recibido de ${factura.proveedor} ya está en una entrada aprobada (factura ${factura.entradas.map((e) => e.factura).join(", ")}). Anúlela para aprobarla de nuevo.`
+      : `Todavía no se ha recibido nada de ${factura.proveedor}.`, 409);
+  }
+  // Sin lista de compras (pantalla anterior) va todo lo pendiente del proveedor.
+  const elegidas = accion.compras ? factura.pendientes.filter((c) => accion.compras.includes(c.id)) : factura.pendientes;
+  if (accion.compras && elegidas.length !== accion.compras.length) {
+    fallar("Alguna compra elegida ya está en otra entrada o no tiene nada recibido. Actualice la pantalla.", 409);
+  }
+  const sinCosto = elegidas.filter((c) => c.costo == null).length;
+  if (sinCosto) fallar(`Faltan ${sinCosto} costos de ${factura.proveedor}. Complételos antes de aprobar.`);
+  const items = new Set(elegidas.map((c) => c.item));
+  const sinMotivo = factura.lineas.filter((l) => items.has(l.item) && sinMotivoLinea(l)).length;
+  if (sinMotivo) fallar(`Hay ${sinMotivo} diferencias de recibo sin motivo. Recibo debe registrarlas antes de aprobar.`);
   let payload;
   try {
     payload = armarEntradaAlmacen({ nit: factura.nit, proveedor: factura.proveedor, factura: accion.factura, fecha: entrega,
-      lineas: lineasEntrada(factura.lineas) });
+      lineas: lineasDeCompras(elegidas) });
   } catch (e) {
     if (e instanceof ErrorEntrada) fallar(e.message);
     throw e;
   }
   const entrada = { id: accion.solicitud, nit: factura.nit, proveedor: factura.proveedor, factura: accion.factura,
-    estado: "prueba", conector: CONECTOR_ENTRADA.id, aprobadaPor: usuario, payload };
+    estado: "prueba", conector: CONECTOR_ENTRADA.id, aprobadaPor: usuario, compras: elegidas.map((c) => c.id), payload };
   nuevo.entradasSiesa = [...(nuevo.entradasSiesa || []), entrada];
   return { estado: nuevo, evento: { antes: null, despues: entrada, alertas: alertasEstado(nuevo), nit: factura.nit,
     proveedor: factura.proveedor,
@@ -350,16 +433,17 @@ export const envioColgado = (entrada, ahora = new Date()) => entrada?.estado ===
   && !(ahora.getTime() - Date.parse(entrada.enviandoDesde) < ENVIO_COLGADO_MS);
 
 /** Primer guardado del envío: marca «enviando» ANTES de tocar SIESA. Si otro ya está enviando, choca acá. */
-export function prepararEnvioEntrada(estado, nit, { usuario, ahora = new Date() }) {
+export function prepararEnvioEntrada(estado, destino, { usuario, ahora = new Date() }) {
   const nuevo = structuredClone(estado);
-  const entrada = entradaVigente(nuevo, nit);
+  const entrada = entradaDe(nuevo, typeof destino === "string" ? { nit: destino } : destino);
   if (!entrada) fallar("Ese proveedor no tiene una entrada aprobada.", 409);
   if (entrada.estado === "enviado") fallar(`La entrada de ${entrada.proveedor} ya está en SIESA (${entrada.docto}).`, 409);
   if (entrada.estado === "enviando" && !envioColgado(entrada, ahora)) fallar("La entrada se está enviando. Espere un momento y actualice.", 409);
-  if (facturasProveedores(nuevo).find((f) => f.nit === nit)?.entradaDesactualizada) {
+  if (facturasProveedores(nuevo).find((f) => f.nit === entrada.nit)?.entradas.find((e) => e.id === entrada.id)?.desactualizada) {
     fallar("La entrada aprobada ya no coincide con lo recibido o el costo de hoy. Anúlela y apruébela de nuevo.", 409);
   }
   const antes = { ...entrada };
+  entrada.payload = valorEnPesos(entrada.payload); // aprobadas antes del 2026-11-27 guardaron el valor con decimales
   Object.assign(entrada, { estado: "enviando", estadoPrevio: entrada.estado === "enviando" ? "incierto" : entrada.estado,
     enviandoDesde: ahora.toISOString(), enviadaPor: usuario, intentos: (entrada.intentos || 0) + 1 });
   return { estado: nuevo, entrada: { ...entrada }, evento: { antes, despues: { ...entrada }, alertas: alertasEstado(nuevo),
@@ -393,7 +477,7 @@ export function cerrarEnvioEntrada(estado, id, r, { ahora = new Date() } = {}) {
 
 export function anularEntradaSiesa(estado, accion, usuario) {
   const nuevo = structuredClone(estado);
-  const entrada = entradaVigente(nuevo, accion.nit);
+  const entrada = entradaDe(nuevo, accion);
   if (!entrada) fallar("Ese proveedor no tiene una entrada aprobada.", 409);
   if (!["prueba", "fallido"].includes(entrada.estado)) {
     fallar(entrada.estado === "enviado" ? "La entrada ya está en SIESA: se anula allá, no desde aquí."
@@ -418,7 +502,7 @@ export function reporteDespacho(estado, bodega = null, lineas = []) {
       return { item: p.item, descripcion: p.descripcion, um: p.um, bodega: s.codigo, sede: s.nombre,
         pedido: p.sedes[s.codigo], comprado, recibido, despachadoTotal, despachadoSede,
         enEsteDespacho: suma(lineas, (l) => l.item === p.item && l.bodega === s.codigo),
-        disponible: redondear(inicialContado(estado, p) + recibido - despachadoTotal),
+        disponible: redondear(inicialDespacho(estado, p) + recibido - despachadoTotal),
         diferenciaSede: redondear(despachadoSede - p.sedes[s.codigo]),
         diferenciaReciboCompra: redondear(recibido - comprado) };
     }));
@@ -446,19 +530,20 @@ export function aplicarDespachos(estado, accion) {
     reporteDespacho: reporteDespacho(nuevo, accion.bodega, filas), siesaEstado: "pendiente_conector" } };
 }
 
-/* Con el inventario CONTADO (cierre del día anterior) el despacho no puede pasar
-   de conteo + recibido: es el SIN_STOCK de la app de Tomás. Con el inventario
-   de SIESA no se bloquea (puede ser fantasma); queda la alerta con motivo. */
+/* El despacho NUNCA deja el disponible en negativo (reunión 2026-11-25): no
+   puede pasar de inventario inicial + recibido, ni con motivo. Es el SIN_STOCK
+   de la app de Tomás. El inicial es el conteo del cierre anterior y, si no lo
+   hay, el inventario de SIESA del acopio (jefe del CEDI, 2026-11-27). */
 function revisarExistencias(estado, items) {
-  if (!inventarioContado(estado)) return;
   for (const item of new Set(items)) {
     const p = estado.base.items.find((x) => x.item === item);
     const recibido = suma(estado.recibos, (r) => itemRecibo(estado, r) === item);
-    const existencia = redondear(inicialContado(estado, p) + recibido);
+    const existencia = redondear(inicialDespacho(estado, p) + recibido);
     const despachado = suma(estado.despachos, (d) => d.item === item);
     if (despachado > existencia + 0.0005) {
       const um = p?.um ? ` ${p.um}` : "";
-      fallar(`Sin existencias de ${p?.descripcion || item}: entre el conteo del CEDI y lo recibido hay ${existencia}${um} para todas las sedes, y con este despacho saldrían ${despachado}${um}.`);
+      const origen = inventarioContado(estado) ? "entre el conteo del CEDI y lo recibido" : "entre el inventario de SIESA del acopio y lo recibido";
+      fallar(`Sin existencias de ${p?.descripcion || item}: ${origen} hay ${existencia}${um} para todas las sedes, y con este despacho saldrían ${despachado}${um}.`);
     }
   }
 }
@@ -496,7 +581,7 @@ export function alertasEstado(estado) {
       alertas.push(aviso("RECIBO_PRODUCTO_DIFERENTE", p.item, comprado, recibido));
     }
     const despachado = suma(estado.despachos, (d) => d.item === p.item);
-    const existencia = redondear(inicialContado(estado, p) + recibido);
+    const existencia = redondear(inicialDespacho(estado, p) + recibido);
     if (despachado > existencia + 0.0005) {
       alertas.push(aviso("DESPACHO_SIN_EXISTENCIAS", p.item, existencia, despachado));
     }
@@ -529,8 +614,10 @@ export function alertasEstado(estado) {
   }
   // Entrada aprobada que ya no coincide con lo recibido o el costo de hoy: hay que anularla y volver a aprobar.
   if ((estado.entradasSiesa || []).some((e) => e.estado !== "anulada")) {
-    for (const f of facturasProveedores(estado).filter((x) => x.entradaDesactualizada)) {
-      alertas.push({ codigo: "ENTRADA_DESACTUALIZADA", nit: f.nit, proveedor: f.proveedor, factura: f.entrada.factura });
+    for (const f of facturasProveedores(estado)) {
+      for (const e of f.entradas.filter((x) => x.desactualizada)) {
+        alertas.push({ codigo: "ENTRADA_DESACTUALIZADA", nit: f.nit, proveedor: f.proveedor, factura: e.factura });
+      }
     }
   }
   return alertas;
@@ -544,6 +631,8 @@ export function baseDeCompra(datos) {
     sedes: datos.sedes,
     envios: datos.envios.filter((e) => e.enviado).map((e) => ({
       bodega: e.bodega, sedeNombre: datos.sedes.find((s) => s.codigo === e.bodega)?.nombre || e.bodega,
+      // Lo que el líder le dejó al comprador (reunión 2026-11-25).
+      nota: e.nota || null, revisarInventario: e.revisarInventario || [],
     })),
     items: datos.items.filter((p) => !p.armado && p.pedidoTiendas > 0).map((p) => ({
       item: p.item, descripcion: p.descripcion, um: p.um, pedidoTiendas: p.pedidoTiendas,
@@ -606,7 +695,7 @@ export function aplicarAccion(estado, accion, proveedor = null, compraEnLote = f
   });
   if (relevantes.length && !accion.motivo) fallar("Hay diferencias de cantidades o inventario. Ingrese un motivo para continuar.");
   if (accion.tipo === "compra" && relevantes.length && !motivosCompra.has(accion.motivo)) {
-    fallar("Seleccione un motivo de compra: Stock de seguridad, Producto agotado o inventario fantasma.");
+    fallar(MENSAJE_MOTIVO_COMPRA);
   }
   return { estado: nuevo, evento: { antes, despues, alertas, motivo: accion.motivo || null } };
 }
@@ -627,7 +716,7 @@ export function aplicarCompras(estado, lineas, proveedores) {
     }
     if (alertas.some((a) => a.item === linea.item && ["COMPRA_DIFERENTE", "REFERENCIA_SIN_INVENTARIO"].includes(a.codigo))
       && !motivosCompra.has(linea.motivo)) {
-      fallar("Seleccione un motivo de compra: Stock de seguridad, Producto agotado o inventario fantasma.");
+      fallar(MENSAJE_MOTIVO_COMPRA);
     }
   }
   return { estado: nuevo, evento: {

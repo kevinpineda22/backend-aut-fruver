@@ -29,8 +29,8 @@ test("lee el conteo: cantidades ≥ 0, sin repetidos (A-000123 = 123) y con cerr
   assert.throws(() => conteo([{ item: "123", cantidad: 1 }, { item: "A-000123", cantidad: 2 }]), /repetidos/);
   assert.throws(() => leerAccion({ solicitud: id(1), version: 1, tipo: "conteo_cedi", lineas: [] }), /cierra el día/);
   assert.throws(() => leerAccion({ solicitud: id(1), version: 1, tipo: "conteo_cedi_reabrir" }), /reabre/);
-  assert.deepEqual(seccionesDeAccion({ tipo: "conteo_cedi" }), ["auditoria"]);
-  assert.deepEqual(seccionesDeAccion({ tipo: "conteo_cedi_reabrir" }), ["auditoria"]);
+  assert.deepEqual(seccionesDeAccion({ tipo: "conteo_cedi" }), ["auditoria", "cierre"]);
+  assert.deepEqual(seccionesDeAccion({ tipo: "conteo_cedi_reabrir" }), ["auditoria", "cierre"]);
 });
 
 test("usa el último cierre CERRADO anterior, hasta 7 días (el del domingo sirve el martes)", () => {
@@ -68,11 +68,20 @@ test("bloqueo de existencias: deja hasta 100 y rechaza 101, aunque traiga motivo
     cantidad: 1, motivo: "uno más" })), /Sin existencias/);
 });
 
-test("con inventario de SIESA no se bloquea: sigue la alerta con motivo de siempre", () => {
+test("sin conteo usa el inventario de SIESA del acopio, y tampoco pasa de ahí (jefe del CEDI, 2026-11-27)", () => {
   const e = estado({ tipo: "siesa" });
-  assert.equal(reporteDespacho(e)[0].disponible, 70, "el inventario de SIESA no cuenta como disponible");
-  assert.throws(() => despachar(e, 80), /motivo/);
-  assert.equal(despachar(e, 80, "Había en el acopio").estado.despachos.length, 1);
+  assert.equal(reporteDespacho(e)[0].disponible, 100, "30 de SIESA + 70 recibidos");
+  assert.throws(() => despachar(e, 101, "Había más"), /Sin existencias de TOMATE: entre el inventario de SIESA del acopio y lo recibido hay 100 KL/);
+  assert.equal(despachar(e, 100, "Todo a Plaza").estado.despachos.length, 1);
+});
+
+test("un inventario de SIESA negativo o sin dato cuenta como 0: nunca suma de más", () => {
+  for (const acopio of [-15, null]) {
+    const e = estado({ tipo: "siesa" });
+    e.base.items[0].acopioDisponible = acopio;
+    assert.equal(reporteDespacho(e)[0].disponible, 70);
+    assert.throws(() => despachar(e, 71, "x"), /hay 70 KL/);
+  }
 });
 
 test("cerrar, no volver a cerrar, y reabrir con motivo conserva el historial", () => {
@@ -132,6 +141,25 @@ test("ruta: sin cierre anterior se usa SIESA y queda dicho de dónde salió", as
     const { base: b } = s.guardados[0].p_estado;
     assert.deepEqual([b.items[0].acopioDisponible, b.items[0].comprar, b.inventarioOrigen.tipo], [500, 0, "siesa"]);
   } finally { s.cerrar(); }
+});
+
+test("ruta: Cierre del día como módulo propio: cuenta y cierra, pero no ve costos ni corrige nada más (reunión 2026-11-25)", async () => {
+  const filas = [{ fecha_entrega: "2026-11-24", version: 1, estado: estado({ tipo: "siesa" }) }];
+  const cierre = await servidor(filas, "cierre");
+  try {
+    const vista = await fetch(`${cierre.url}?entrega=2026-11-24`).then((x) => x.json());
+    assert.deepEqual(vista.data, { version: 1, estado: { cierreDia: null } }); // ni compras, ni costos, ni lo despachado
+    assert.equal((await fetch(`${cierre.url}/catalogo`).then((x) => x.json())).data.items.length, 1);
+    const r = await post(cierre.url, { entrega: "2026-11-24", solicitud: id(20), version: 1, tipo: "conteo_cedi", cerrar: true,
+      lineas: [{ item: "181192", descripcion: "TOMATE", um: "KL", cantidad: 12 }] });
+    assert.equal(r.status, 201, JSON.stringify(r.cuerpo));
+    assert.deepEqual(r.cuerpo.data, { guardado: true });
+    assert.equal(cierre.guardados[0].p_estado.cierreDia.cerrado, true);
+    const costo = await post(cierre.url, { entrega: "2026-11-24", solicitud: id(21), version: 1, tipo: "costo", coleccion: "compras",
+      objetivoId: id(1), costo: 1, motivo: "x" });
+    assert.equal(costo.status, 403);
+    assert.equal((await fetch(`${cierre.url}/historial?entrega=2026-11-24`)).status, 403);
+  } finally { cierre.cerrar(); }
 });
 
 test("ruta: con el día cerrado, recibo y despacho se rechazan; el costo de Auditoría sigue; el catálogo es solo de Auditoría", async () => {

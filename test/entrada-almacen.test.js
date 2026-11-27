@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CONECTOR_ENTRADA, armarEntradaAlmacen, leerFactura } from "../src/siesa/entradaAlmacen.js";
+import { CONECTOR_ENTRADA, armarEntradaAlmacen, leerFactura, valorEnPesos } from "../src/siesa/entradaAlmacen.js";
 import {
   alertasEstado, anularEntradaSiesa, aplicarAccion, aplicarEntradaSiesa, aplicarNovedadesRecibo, aplicarReciboCiego,
-  facturasProveedores, leerAccion,
+  facturasProveedores, leerAccion, prepararEnvioEntrada, repartirRecibido,
 } from "../src/operaciones/reglas.js";
 import { seccionesDeAccion } from "../src/operaciones/rutas.js";
 
@@ -43,7 +43,14 @@ test("arma el JSON con los nombres EXACTOS del conector, incluido «Camtidad»",
 test("el número de registro es 1, 2, 3… y no la cantidad (el Excel viejo ponía la cantidad truncada)", () => {
   const p = armarEntradaAlmacen({ nit: "900", proveedor: "A", factura: "F1", fecha: "2026-11-24", lineas: [
     { item: "1", um: "KL", cantidad: 12.5, valor: 1000.12345 }, { item: "2", um: "KL", cantidad: 12.75, valor: 1 }] });
-  assert.deepEqual(p.Movimientos.map((m) => [m.Nro_registro, m.Camtidad, m.Valor_bruto]), [["1", "12.5", "1000.1235"], ["2", "12.75", "1"]]);
+  assert.deepEqual(p.Movimientos.map((m) => [m.Nro_registro, m.Camtidad, m.Valor_bruto]), [["1", "12.5", "1000"], ["2", "12.75", "1"]]);
+});
+
+test("el valor bruto va en pesos enteros: SIESA rechaza más decimales que los de la moneda (primer envío real, 2026-11-25)", () => {
+  const p = armarEntradaAlmacen({ nit: "900", proveedor: "A", factura: "F1", fecha: "2026-11-24", lineas: [
+    { item: "5098", um: "KL", cantidad: 80, valor: 379274.611 }] });
+  assert.equal(p.Movimientos[0].Valor_bruto, "379275");
+  assert.deepEqual(valorEnPesos({ Documentos: [], Movimientos: [{ ITEM: "5098", Valor_bruto: "379274.611" }] }).Movimientos[0].Valor_bruto, "379275");
 });
 
 test("rechaza lo que SIESA rechazaría", () => {
@@ -88,7 +95,7 @@ test("no aprueba con costos pendientes ni con diferencias sin motivo", () => {
 test("no aprueba dos veces el mismo proveedor ni repite factura; anular libera", () => {
   const e = recibir(estado(), [["181192", 140], ["5058", 116]]);
   const aprobado = aplicarEntradaSiesa(e, aprobar(), ctx).estado;
-  assert.throws(() => aplicarEntradaSiesa(aprobado, aprobar("FE 2", 401), ctx), /ya está aprobada/);
+  assert.throws(() => aplicarEntradaSiesa(aprobado, aprobar("FE 2", 401), ctx), /ya está en una entrada aprobada \(factura FE 36661\)/);
   const anular = leerAccion({ solicitud: id(402), version: 2, tipo: "entrada_siesa_anular", nit: "900", motivo: "Factura mal digitada" });
   const anulado = anularEntradaSiesa(aprobado, anular, "viviana@test").estado;
   assert.equal(anulado.entradasSiesa[0].estado, "anulada");
@@ -106,4 +113,86 @@ test("si después de aprobar cambia un costo, la entrada queda desactualizada y 
   assert.deepEqual(alertasEstado(cambiado).filter((a) => a.codigo === "ENTRADA_DESACTUALIZADA")
     .map((a) => [a.nit, a.factura]), [["900", "FE 36661"]]);
   assert.equal(facturasProveedores(cambiado)[0].entradaDesactualizada, true);
+});
+
+/* Contabilidad y Auditoría, 2026-11-27: cada compra entra con su costo («son cuentas diferentes»), y un
+   proveedor puede traer varias facturas el mismo día: cada una es una entrada aparte. */
+const conSegundaCompra = () => {
+  const e = estado();
+  e.compras.push({ id: id(3), item: "181192", nit: "900", proveedor: "Agro A", cantidad: 60, costo: 4500 });
+  return e;
+};
+const motivoTomate = (e) => aplicarNovedadesRecibo(e, leerAccion({ solicitud: id(301), version: 1, tipo: "recibo_novedades", nit: "900",
+  lineas: [{ item: "181192", motivo: "Faltante del proveedor" }] }), "recibo@test").estado;
+const movimientos = (e, i = 0) => e.entradasSiesa[i].payload.Movimientos.map((m) => [m.ITEM, m.Camtidad, m.Valor_bruto]);
+const aprobarCompras = (factura, compras, n) => leerAccion({ solicitud: id(n), version: 1, tipo: "entrada_siesa", nit: "900", factura, compras });
+
+test("lo recibido se reparte en el orden en que se compró; lo de más queda en la última compra", () => {
+  const compras = [{ id: "a", cantidad: 140 }, { id: "b", cantidad: 60 }];
+  assert.deepEqual(repartirRecibido(compras, 180).map((c) => c.recibido), [140, 40]);
+  assert.deepEqual(repartirRecibido(compras, 100).map((c) => c.recibido), [100, 0]);
+  assert.deepEqual(repartirRecibido(compras, 230).map((c) => c.recibido), [140, 90]);
+  assert.deepEqual(repartirRecibido(compras, 0).map((c) => c.recibido), [0, 0]);
+});
+
+test("dos compras del mismo producto a costos distintos: cada una en su renglón con su costo", () => {
+  const { estado: nuevo } = aplicarEntradaSiesa(motivoTomate(recibir(conSegundaCompra(), [["181192", 180], ["5058", 116]])), aprobar(), ctx);
+  assert.deepEqual(movimientos(nuevo), [["181192", "140", "588000"], ["181192", "40", "180000"], ["5058", "116", "232000"]]);
+  assert.deepEqual(nuevo.entradasSiesa[0].compras, [id(1), id(3), id(2)]);
+  const [f] = facturasProveedores(nuevo);
+  assert.deepEqual([f.entradaDesactualizada, f.pendientes.length, f.valorRecibido], [false, 0, 1000000]);
+});
+
+test("dos compras al mismo costo van en un solo renglón", () => {
+  const e = conSegundaCompra();
+  e.compras[2].costo = 4200;
+  const { estado: nuevo } = aplicarEntradaSiesa(motivoTomate(recibir(e, [["181192", 180], ["5058", 116]])), aprobar(), ctx);
+  assert.deepEqual(movimientos(nuevo), [["181192", "180", "756000"], ["5058", "116", "232000"]]);
+});
+
+test("varias facturas del mismo proveedor el mismo día: cada una con sus compras; se envían y se anulan por separado", () => {
+  const e = motivoTomate(recibir(conSegundaCompra(), [["181192", 180], ["5058", 116]]));
+  const primera = aplicarEntradaSiesa(e, aprobarCompras("FE 1", [id(1), id(2)], 410), ctx).estado;
+  let [f] = facturasProveedores(primera);
+  assert.deepEqual(f.pendientes.map((c) => [c.id, c.recibido, c.valorRecibido]), [[id(3), 40, 180000]]);
+  assert.throws(() => aplicarEntradaSiesa(primera, aprobarCompras("FE 2", [id(1)], 411), ctx), /ya está en otra entrada/);
+  assert.throws(() => aplicarEntradaSiesa(primera, aprobarCompras("FE 1", [id(3)], 411), ctx), /ya se usó/);
+  const segunda = aplicarEntradaSiesa(primera, aprobarCompras("FE 2", [id(3)], 411), ctx).estado;
+  assert.deepEqual(movimientos(segunda, 1), [["181192", "40", "180000"]]);
+  [f] = facturasProveedores(segunda);
+  assert.deepEqual(f.entradas.map((x) => [x.factura, x.payload.Movimientos.length, x.desactualizada]), [["FE 1", 2, false], ["FE 2", 1, false]]);
+  assert.deepEqual(f.pendientes, []);
+  // Con dos entradas hay que decir cuál.
+  assert.throws(() => prepararEnvioEntrada(segunda, "900", { usuario: "v" }), /varias entradas/);
+  assert.equal(prepararEnvioEntrada(segunda, { nit: "900", entrada: id(411) }, { usuario: "v" }).entrada.factura, "FE 2");
+  const anulada = anularEntradaSiesa(segunda, leerAccion({ solicitud: id(412), version: 3, tipo: "entrada_siesa_anular", nit: "900",
+    entrada: id(410), motivo: "Era otra factura" }), "v").estado;
+  [f] = facturasProveedores(anulada);
+  assert.deepEqual(f.entradas.map((x) => x.factura), ["FE 2"]);
+  assert.deepEqual(f.pendientes.map((c) => c.id), [id(1), id(2)]);
+});
+
+test("las compras de la factura y la entrada se validan al leer la acción", () => {
+  const base = { solicitud: id(1), version: 1, tipo: "entrada_siesa", nit: "900", factura: "F1" };
+  assert.throws(() => leerAccion({ ...base, compras: [] }), /Elija las compras/);
+  assert.throws(() => leerAccion({ ...base, compras: [id(1), id(1)] }), /repetidas/);
+  assert.throws(() => leerAccion({ ...base, tipo: "entrada_siesa_enviar", entrada: "x" }), /no es válida/);
+  assert.deepEqual(leerAccion({ ...base, compras: [id(1)] }).compras, [id(1)]);
+});
+
+test("una entrada aprobada antes del cambio (sin lista de compras, a costo promedio) cubre todo el proveedor y no queda desactualizada", () => {
+  const e = motivoTomate(recibir(conSegundaCompra(), [["181192", 180], ["5058", 116]]));
+  // (140 × 4.200 + 60 × 4.500) / 200 = 4.290 el kilo × 180 recibidos
+  e.entradasSiesa = [{ id: id(420), nit: "900", proveedor: "Agro A", factura: "FE V", estado: "prueba",
+    payload: { Movimientos: [{ ITEM: "181192", Camtidad: "180", Valor_bruto: "772200" }, { ITEM: "5058", Camtidad: "116", Valor_bruto: "232000" }] } }];
+  const [f] = facturasProveedores(e);
+  assert.deepEqual([f.pendientes.length, f.entradaDesactualizada, f.entradas.length], [0, false, 1]);
+  assert.equal(prepararEnvioEntrada(e, "900", { usuario: "v" }).entrada.estado, "enviando");
+});
+
+test("un producto en $0 (bonificación) entra en $0: no se bloquea (Contabilidad, 2026-11-27)", () => {
+  const e = recibir(estado(), [["181192", 140], ["5058", 116]]);
+  e.compras[1].costo = 0;
+  const { estado: nuevo } = aplicarEntradaSiesa(e, aprobar(), ctx);
+  assert.deepEqual(movimientos(nuevo), [["181192", "140", "588000"], ["5058", "116", "0"]]);
 });

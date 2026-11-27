@@ -66,6 +66,9 @@ export const RUTAS = {
   despacho: `${RUTA_MODULO}/despacho`,
   // Revisa facturas y el consolidado de despacho; corrige costos, nunca cantidades (operaciones/rutas.js).
   auditoria: `${RUTA_MODULO}/auditoria`,
+  // Cierre del día en el CEDI: conteo físico del acopio. Módulo propio (reunión 2026-11-25): lo hace
+  // quien cuenta, que no tiene por qué ver facturas ni costos. Auditoría lo sigue teniendo.
+  cierre: `${RUTA_MODULO}/cierre`,
 };
 
 const allowedOrigins = origenesPermitidos(process.env.FRUVER_ALLOWED_ORIGINS);
@@ -184,7 +187,7 @@ app.use("/api/fruver/proveedores",
   requiereModulo(RUTAS.proveedores, { modo: "enforce", resolverAcceso }),
   rutasProveedores({ supabase, pool, proveedoresSiesa }));
 
-for (const seccion of ["compra", "recibo", "despacho", "seguimiento", "auditoria", "tienda"]) {
+for (const seccion of ["compra", "recibo", "despacho", "seguimiento", "auditoria", "tienda", "cierre"]) {
   app.use(`/api/fruver/operaciones/${seccion}`,
     requiereModulo(RUTAS[seccion], { modo: "enforce", resolverAcceso }),
     (req, _res, next) => { req.fruverSeccion = seccion; next(); },

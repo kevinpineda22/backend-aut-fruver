@@ -54,13 +54,26 @@ export function leerVersion(valor) {
   return valor;
 }
 
+/* Contacto para PEDIDOS (reunión 2026-11-25): no siempre es el mismo al que se
+   le pide que al que se contacta para lo demás. Va en la misma lista JSON de
+   contactos, marcado con `tipo: "pedido"`: sin cambio de tabla. Uno solo. */
+export const esContactoPedido = (c) => c != null && typeof c === "object" && c.tipo === "pedido";
+export const contactoPedidoDe = (contactos) => (contactos || []).find(esContactoPedido) || null;
+
 function leerContactos(contactos) {
   if (contactos == null) return [];
   if (!Array.isArray(contactos)) throw new ErrorPublico("Los contactos adicionales deben ser una lista.", 400);
   if (contactos.length > 50) throw new ErrorPublico("Puede registrar hasta 50 contactos adicionales.", 400);
+  if (contactos.filter(esContactoPedido).length > 1) throw new ErrorPublico("Registre un solo contacto para pedidos.", 400);
   return contactos.map((contacto, indice) => {
     // Los contactos importados con otra forma se conservan tal cual (solo lectura en pantalla).
     if (contacto == null || typeof contacto !== "object" || Array.isArray(contacto)) return contacto;
+    if (Object.hasOwn(contacto, "tipo") && contacto.tipo !== "pedido") {
+      throw new ErrorPublico(`El tipo de contactos[${indice + 1}] no es válido.`, 400);
+    }
+    if (esContactoPedido(contacto) && (!String(contacto.nombre_contacto ?? "").trim() || !String(contacto.telefono ?? "").trim())) {
+      throw new ErrorPublico("Registre el nombre y el teléfono del contacto para pedidos.", 400);
+    }
     const limpio = { ...contacto };
     for (const campo of ["nombre_contacto", "nombre", "telefono", "nombre_comercial"]) {
       if (!Object.hasOwn(contacto, campo)) continue;

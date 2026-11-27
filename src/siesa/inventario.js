@@ -13,6 +13,14 @@
    corta con error: un pedido armado sobre inventarios en cero pediría de más
    en todas las sedes.
 
+   CUÁNTO SIRVE UNA LECTURA. Cada producto se guarda con la hora en que se leyó
+   y `consultar(items, { maxEdadMs })` decide qué tan vieja puede ser: Compra usa
+   los 2 minutos de siempre; el sugerido de las sedes acepta 15 (medido
+   2026-11-27: leer los ~180 productos tardó 30 s, y con 2 minutos casi todo
+   líder que entraba esperaba eso). `consultadoEn` es la lectura MÁS VIEJA que
+   se usó, no la hora de la respuesta: la pantalla dice "Inventario de SIESA a
+   las…" y tiene que ser verdad.
+
    Variables: CONNEKTA_BASE_URL, CONNEKTA_ID_COMPANIA, CONNI_KEY, CONNI_TOKEN
    (o SIESA_STOCK_CONNI_KEY / SIESA_STOCK_CONNI_TOKEN para un par propio).
    ============================================================================= */
@@ -59,12 +67,17 @@ export function crearClienteInventario({
   const token = env.SIESA_STOCK_CONNI_TOKEN || env.CONNI_TOKEN;
   const idCompania = env.CONNEKTA_ID_COMPANIA || "7375";
   const configurado = Boolean(host && key && token);
-  const cache = new Map();
+  const cache = new Map(); // item → { stock, en (ms en que se leyó) }
+  const enCurso = new Map(); // item → promesa: dos pantallas a la vez no leen dos veces el mismo producto
 
-  async function leerItem(item) {
+  function leerItem(item, maxEdadMs) {
     const guardado = cache.get(item);
-    if (guardado && guardado.vence > ahora()) return guardado.stock;
+    if (guardado && ahora() - guardado.en < maxEdadMs) return Promise.resolve(guardado);
+    if (!enCurso.has(item)) enCurso.set(item, leerSiesa(item).finally(() => enCurso.delete(item)));
+    return enCurso.get(item);
+  }
 
+  async function leerSiesa(item) {
     const params = new URLSearchParams({
       idCompania, descripcion: DESCRIPCION, parametros: `f120_id=${item}`, paginacion: "numPag=1|tamPag=100",
     });
@@ -84,35 +97,39 @@ export function crearClienteInventario({
         if (intento < 3) { await dormir(1500 * intento); continue; }
       }
       if (respuesta.status === 400 && /No se encontraron registros/i.test(JSON.stringify(cuerpo?.detalle || ""))) {
-        const vacio = new Map();
-        cache.set(item, { stock: vacio, vence: ahora() + ttlMs });
+        const vacio = { stock: new Map(), en: ahora() };
+        cache.set(item, vacio);
         return vacio;
       }
       if (!respuesta.ok) throw new Error(`SIESA respondio ${respuesta.status} para el item ${item}`);
       const filas = Array.isArray(cuerpo) ? cuerpo : (cuerpo?.detalle?.Datos || cuerpo?.detalle?.Table || []);
-      const stock = stockPorBodega(filas);
-      cache.set(item, { stock, vence: ahora() + ttlMs });
-      return stock;
+      const leido = { stock: stockPorBodega(filas), en: ahora() };
+      cache.set(item, leido);
+      return leido;
     }
   }
 
   /**
    * @param {string[]} items
+   * @param {{ maxEdadMs?: number }} [opciones]  qué tan vieja puede ser la lectura de cada producto
    * @returns {Promise<{ porItem: Map<string, Map>, fallidos: Set<string>, consultadoEn: string }>}
    */
-  async function consultar(items) {
+  async function consultar(items, { maxEdadMs = ttlMs } = {}) {
     if (!configurado) throw new Error("Faltan las variables de SIESA (CONNEKTA_BASE_URL, CONNI_KEY, CONNI_TOKEN).");
     const pendientes = [...new Set(items)];
     const porItem = new Map();
     const fallidos = new Set();
     let primerError = null;
     let cursor = 0;
+    let masVieja = Infinity;
 
     async function trabajador() {
       while (cursor < pendientes.length) {
         const item = pendientes[cursor++];
         try {
-          porItem.set(item, await leerItem(item));
+          const leido = await leerItem(item, maxEdadMs);
+          porItem.set(item, leido.stock);
+          masVieja = Math.min(masVieja, leido.en);
         } catch (error) {
           primerError ||= error;
           fallidos.add(item);
@@ -129,7 +146,7 @@ export function crearClienteInventario({
       error.inventario = true;
       throw error;
     }
-    return { porItem, fallidos, consultadoEn: new Date(ahora()).toISOString() };
+    return { porItem, fallidos, consultadoEn: new Date(Number.isFinite(masVieja) ? masVieja : ahora()).toISOString() };
   }
 
   return { configurado, consultar };

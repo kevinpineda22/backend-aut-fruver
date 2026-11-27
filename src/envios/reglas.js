@@ -11,6 +11,12 @@
      agregado   — el sistema no sugería nada (0 o sin dato) y lo pidió
 
    Lo que ni se sugirió ni se pidió no se guarda.
+
+   REVISAR INVENTARIO Y NOTA PARA EL COMPRADOR (reunión 2026-11-25). El líder
+   puede marcar un producto con «Revisar inventario» (lo que dice SIESA no es lo
+   que hay en la sede, y por eso el sugerido sale mal) y dejarle una nota al
+   comprador. Viajan dentro de `parametros` (jsonb) del pedido, como
+   `importado`: así no hace falta tocar la tabla ni la función de la base.
    ============================================================================= */
 
 import { fechaValida } from "../http.js";
@@ -19,6 +25,7 @@ import { redondear } from "../pedidos/reglas.js";
 export const CANTIDAD_MAXIMA = 100_000;
 export const RENGLONES_MAXIMOS = 2_000;
 const TEXTO_MAXIMO = 200;
+export const NOTA_MAXIMA = 500;
 
 const numero = (v) => (v == null || v === "" ? null : Number(v));
 const texto = (v, max = TEXTO_MAXIMO) => (v == null ? null : String(v).trim().slice(0, max) || null);
@@ -52,6 +59,7 @@ export function leerEnvio(body) {
 
   const vistos = new Set();
   const lineas = [];
+  const revisar = [];
   for (const l of body.lineas) {
     const item = String(l?.item || "").trim();
     if (!/^\d{1,12}$/.test(item)) return { error: "Hay un producto con código no válido." };
@@ -65,6 +73,7 @@ export function leerEnvio(body) {
     if (sugerido != null && (!Number.isFinite(sugerido) || sugerido < 0)) return { error: `El sugerido de ${item} no es válido.` };
     const origen = origenDe(sugerido, cantidad);
     if (!origen) continue;
+    if (l.revisarInventario === true) revisar.push(item);
     lineas.push({
       item,
       descripcion: texto(l.descripcion) || item,
@@ -80,6 +89,8 @@ export function leerEnvio(body) {
     });
   }
   if (!lineas.some((l) => l.cantidad > 0)) return { error: "El pedido no tiene ningún producto para pedir." };
+  const nota = texto(body?.nota, NOTA_MAXIMA);
+  const parametros = body.parametros && typeof body.parametros === "object" && !Array.isArray(body.parametros) ? body.parametros : {};
 
   return {
     envio: {
@@ -88,7 +99,7 @@ export function leerEnvio(body) {
       fecha_entrega: entrega,
       dias,
       inventario_en: texto(body.inventarioEn, 40),
-      parametros: body.parametros && typeof body.parametros === "object" ? body.parametros : null,
+      parametros: { ...parametros, notaComprador: nota, revisarInventario: revisar },
     },
     lineas,
   };
@@ -116,6 +127,7 @@ export function resumenEnvio(lineas) {
 
 /** El pedido como lo ven el front y Seguimiento. */
 export function respuestaEnvio(fila) {
+  const revisar = new Set(Array.isArray(fila.parametros?.revisarInventario) ? fila.parametros.revisarInventario.map(String) : []);
   const lineas = (fila.fruver_envio_lineas || []).map((l) => ({
     item: l.item,
     descripcion: l.descripcion,
@@ -128,6 +140,7 @@ export function respuestaEnvio(fila) {
     ventaEsperada: numero(l.venta_esperada),
     merma: numero(l.merma),
     ultimoPrecio: numero(l.ultimo_precio),
+    revisarInventario: revisar.has(String(l.item)),
   }));
   return {
     id: fila.id,
@@ -139,6 +152,7 @@ export function respuestaEnvio(fila) {
     enviadoEn: fila.enviado_en,
     // Cargado desde Excel por Compra: no lo envió el líder ni vio un sugerido.
     importado: Boolean(fila.parametros?.importado),
+    nota: texto(fila.parametros?.notaComprador, NOTA_MAXIMA),
     resumen: resumenEnvio(fila.fruver_envio_lineas || []),
     lineas,
   };
@@ -161,7 +175,10 @@ export function aplicarEnvios(sugerido, envios) {
         });
       }
       const item = porItem.get(l.item);
-      item.sedes[envio.bodega] = { ...(item.sedes[envio.bodega] || { sugerido: null }), pedido: l.cantidad, origen: l.origen };
+      item.sedes[envio.bodega] = {
+        ...(item.sedes[envio.bodega] || { sugerido: null }), pedido: l.cantidad, origen: l.origen,
+        revisarInventario: Boolean(l.revisarInventario),
+      };
     }
   }
 
@@ -191,7 +208,10 @@ export function aplicarEnvios(sugerido, envios) {
     envios: sedes.map((s) => {
       const e = envios.find((x) => x.bodega === s.codigo);
       return e
-        ? { bodega: s.codigo, enviado: true, enviadoPor: e.enviadoPor, enviadoEn: e.enviadoEn, importado: e.importado, resumen: e.resumen }
+        ? {
+          bodega: s.codigo, enviado: true, enviadoPor: e.enviadoPor, enviadoEn: e.enviadoEn, importado: e.importado, resumen: e.resumen,
+          nota: e.nota || null, revisarInventario: e.lineas.filter((l) => l.revisarInventario).map((l) => l.item),
+        }
         : { bodega: s.codigo, enviado: false };
     }),
     totales: {

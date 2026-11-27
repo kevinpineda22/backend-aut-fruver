@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import { agruparProveedores, crearClienteProveedoresSiesa } from "../src/proveedores/siesa.js";
-import { armarDatos, fichaCompleta, leerCambios, leerListado, listarProveedores } from "../src/proveedores/reglas.js";
+import { armarDatos, contactoPedidoDe, contactosDeFicha, fichaCompleta, leerCambios, leerListado, listarProveedores } from "../src/proveedores/reglas.js";
 import { rutasProveedores } from "../src/proveedores/rutas.js";
 
 const fila = (nit, razon, sucursal = "001", cia = 1, desc = "PRINCIPAL") =>
@@ -218,4 +218,15 @@ test("sin la tabla de ubicaciones la ficha abre igual y avisa", async () => {
     const listado = await pedir(`${s.url}?alcance=siesa`);
     assert.equal(listado.cuerpo.data.total, 1);
   } finally { s.cerrar(); }
+});
+
+test("contacto para pedidos: uno solo, con nombre y teléfono, en la misma lista de contactos (reunión 2026-11-25)", () => {
+  const base = { productos: [{ referencia_producto: "10", descripcion_producto: "PAPA" }], contacto: { nombre_contacto: "Ana", telefono: "300" } };
+  const pedido = { tipo: "pedido", nombre_contacto: "Luis", telefono: "311" };
+  const cambios = leerCambios({ ...base, contactos: [pedido, { nombre_contacto: "Otro", telefono: "1" }] }, false);
+  assert.deepEqual(contactoPedidoDe(cambios.contactos), pedido);
+  assert.equal(contactoPedidoDe(contactosDeFicha({ productos: [{ contactos: cambios.contactos }, { contactos: cambios.contactos }] })).telefono, "311");
+  assert.throws(() => leerCambios({ ...base, contactos: [pedido, { ...pedido }] }, false), /un solo contacto para pedidos/);
+  assert.throws(() => leerCambios({ ...base, contactos: [{ ...pedido, telefono: "" }] }, false), /contacto para pedidos/);
+  assert.throws(() => leerCambios({ ...base, contactos: [{ tipo: "jefe", nombre_contacto: "X", telefono: "1" }] }, false), /tipo/);
 });

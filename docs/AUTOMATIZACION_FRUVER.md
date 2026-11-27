@@ -237,7 +237,7 @@ Tablas en el Supabase de la intranet (`sql/002_pedidos_enviados.sql`):
 | Líder contra sistema, contra la venta real | Asertividad mide el pronóstico del sistema. Falta comparar lo que PIDIÓ el líder con lo que se vendió: ¿quién acertó más? |
 | Correr `sql/005_fotos_sugerido.sql` y poner `CRON_SECRET` en Vercel | Sin las dos, la foto diaria del sugerido no se guarda. Cada día sin foto es un dato perdido para siempre. |
 | Sección "Sugerido contra comprado" | Con unas semanas de fotos: lo que recomendó el sistema contra la compra real de SIESA y la venta real, por producto. |
-| **Entrada de almacén: prender el envío** | El código está (§6.1), apagado. Falta: registrar la consulta `merkahorro_fruver_entradas` en Connekta (docs/CONSULTA_ENTRADAS_CONNEKTA.md), probar en sandbox, el acuerdo con Contabilidad (¿Ximena deja de digitar la CEA?) y recién ahí `FRUVER_ENTRADA_SIESA=1`. |
+| **Entrada de almacén: prender el envío** | El código está (§6.1), apagado. Falta: registrar la consulta `merkahorro_fruver_entradas` en Connekta (docs/CONSULTA_ENTRADAS_CONNEKTA.md), probar en sandbox, la orden a Contabilidad (2026-11-27: «están esperando nuestra orden» para dejar de digitar la CEA) y recién ahí `FRUVER_ENTRADA_SIESA=1`. |
 | Correr `sql/006_proveedores_siesa.sql` antes del deploy | Sin ella, la ficha abre con aviso pero no guarda dirección ni local, y no hay copia de SIESA de respaldo. |
 | Teléfono y dirección desde SIESA | La consulta de Connekta no los trae. Si Johan le agrega columnas (`telefono`, `direccion`, `contacto`, `correo`), la ficha ya los muestra. |
 | Proveedor en el front del recibo a ciegas | El backend ya lo acepta (§4). Sin él, un producto comprado a dos proveedores y recibido a ciegas no se puede medir en Cumplimiento. |
@@ -292,7 +292,7 @@ Pedido (punto 2): «la entrada de almacén a SIESA se hace en recibo, no en comp
 - Variables que mandamos: Documentos (`Id_tipo_docto` CEA, `Fecha_AAAAMMDD`, `TerceroNIT`, `Notas_doc` = proveedor, `sucursal` 001, `Documento_referencia` = factura, máx. 12) y Movimientos (`Bodega` PV009, `CO_movimiento` 009, `Unidad_negocio` 002, `Unidad_medida`, **`Camtidad`** — así, mal escrito, es el nombre del conector —, `Valor_bruto` = recibido × costo sin impuestos, `ITEM`, `Nro_registro` 1, 2, 3…).
 - `CO_movimiento` lo volvió variable Johan (venía fijo en 001; fruver usa 009). Valores medidos en la réplica: 313 CEA de 42 proveedores en PV009, todas UN 002 / C.O. 009 / sucursal 001.
 
-**Reglas:** no aprueba con costos pendientes, con diferencias de recibo sin motivo, ni sin nada recibido; una entrada vigente por proveedor y entrega; una factura no se usa dos veces; anular pide motivo y libera la factura. Si después de aprobar cambia un costo o lo recibido, sale la alerta `ENTRADA_DESACTUALIZADA` (hay que anular y volver a aprobar).
+**Reglas:** una entrada **por factura** (Auditoría, 2026-11-27: un proveedor puede traer varias el mismo día): Viviana marca las compras de cada una (`compras: [id]` en la acción; sin lista = todo lo pendiente) y lo que no marca queda en `pendientes`. **Cada compra entra con su costo** (Contabilidad, 2026-11-27: «son cuentas diferentes»): lo recibido se reparte en el orden en que se compró (`repartirRecibido`; lo de más queda en la última) y cada (ítem, costo) es un renglón, así que el mismo ítem a dos costos va en dos renglones. Un costo $0 (bonificación) va en $0. No aprueba con costos pendientes o diferencias sin motivo **de las compras elegidas**, ni sin nada recibido; una factura no se usa dos veces; enviar y anular llevan `entrada` (id), y sin él solo funcionan si el proveedor tiene una sola entrada. Anular pide motivo y libera sus compras. Las aprobadas antes del 2026-11-27 no guardan `compras`: cubren todo el proveedor y se comparan al costo promedio, como se armaron. ⚠️ Sin medir todavía: si SIESA acepta el mismo ítem en dos renglones de una CEA. Si no, el envío queda «fallido» con el mensaje de SIESA y no se crea nada. Si después de aprobar cambia un costo o lo recibido, sale la alerta `ENTRADA_DESACTUALIZADA` (hay que anular y volver a aprobar).
 
 **Limitaciones:** un proveedor con dos facturas en la misma entrega no se puede separar todavía. La DSE (proveedores sin factura electrónica) no está cubierta. La entrada solo sirve si el recibo se hace en esta app (hoy se hace en la de Tomás).
 
@@ -380,7 +380,7 @@ La entrada referencia la salida (`CO_BASE` 009, `TIPO_DOCTO` CTS, `CONSECUTIVO`)
 
 Acción `plano_despacho` `{ bodegas?: [...] }` (sin `bodegas` = todas las listas), solo `auditoria`. El GET de Despacho y Auditoría trae `planos`. Front: panel «Plano de despacho a SIESA» en Auditoría (`auditoria/PlanoDespacho.jsx`, prefijo `fpd-`), con la tabla de movimientos y «Descargar JSON».
 
-**Por confirmar con SIESA antes del envío real:** que la salida del PV009 va con C.O. 009 (así lo hace Tomás) y no 001; que Machado (01201) recibe fruver del CEDI (no está en `src/sedes.js`).
+**Confirmado por Contabilidad (2026-11-27):** la salida del PV009 va con C.O. 009 (así lo hace Tomás), y Machado (01201) sí recibe fruver del CEDI (ya está en `src/sedes.js`, sin lista de precios).
 
 **Para encender el envío real:** el patrón de Traslados: POST de la salida, leer el consecutivo que asignó SIESA, POST de la entrada con ese consecutivo; anti-duplicado (buscar la CTS por la nota/fecha/bodega antes de mandar), relectura y estado `incierto`. Ojo: en Traslados las CTE a veces las crea OTRO proceso (ver memoria `traslados-siesa-entrada-ya-existe`).
 
@@ -516,7 +516,7 @@ Mientras el envío por conector esté apagado (§6.1 y §6.5), Auditoría descar
 
 ### 6.13 Recibo por partes: «Ya recibido hoy» — hecho 2026-11-24
 
-Cada recibo guarda la hora (`en`, ISO). `vistaRecibo` devuelve por proveedor `recibidoHoy: [{item, descripcion, um, cantidad, en}]`, ordenado por hora; los recibos viejos salen con `en: null` ("sin hora registrada"). Al elegir el proveedor en Recibo aparece «Ya recibido hoy de este proveedor: Papa 50 kg (6:02 a. m.)». Muestra SOLO lo recibido, nunca lo comprado: el recibo sigue a ciegas y se evita digitar dos veces lo que llegó antes. Sin SQL (vive en el jsonb de la operación).
+Cada recibo guarda la hora (`en`, ISO). `vistaRecibo` devuelve por proveedor `recibidoHoy: [{item, descripcion, um, cantidad, en}]`, ordenado por hora; los recibos viejos salen con `en: null` ("sin hora registrada"). Al elegir el proveedor en Recibo aparece «Ya recibido hoy de este proveedor: Papa 50 kg (6:02 a. m.)». Se evita digitar dos veces lo que llegó antes. Desde el 2026-11-27 (jefe del CEDI: «que ya esté la lista a la mano») Recibo no es a ciegas: al elegir el proveedor sale la lista de lo que se le compró con lo pedido (`proveedor.pedido`), lo ya recibido y lo que falta, y se digita en cada renglón. Sin SQL (vive en el jsonb de la operación).
 
 **Prueba en sandbox 2026-11-24 — OK.** Connekta real (solo GET; cualquier POST se bloqueaba a propósito), base en memoria (no tocó Supabase), sin `FRUVER_ENTRADA_SIESA`.
 

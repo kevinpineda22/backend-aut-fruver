@@ -1,10 +1,12 @@
 import { ErrorPublico } from "../http.js";
+import { ACOPIO } from "../sedes.js";
 import {
   consultarCompras, consultarDiasAbiertos, consultarMaestro, consultarPerfilHorario,
-  consultarUltimoDato, consultarVentaDiariaFruver, consultarVentas,
+  consultarUltimoDato, consultarVentaConsolidada, consultarVentaDiariaFruver, consultarVentas,
 } from "./consultas.js";
 import {
-  AJUSTE_QUINCENA, DIAS_ENTRENO_QUINCENA, DIAS_MERMA, SEMANAS_HISTORIA, SEMANAS_MARGEN, ahoraColombia, sumarDias,
+  AJUSTE_ESTACIONAL, AJUSTE_QUINCENA, DIAS_ENTRENO_QUINCENA, DIAS_MERMA, SEMANAS_HISTORIA, SEMANAS_MARGEN, ahoraColombia,
+  rangoEstacional, sumarDias, ventanas,
 } from "./reglas.js";
 import { armarSugerido } from "./sugerido.js";
 
@@ -30,7 +32,7 @@ export async function consultarCatalogoFruver({ pool, momento = new Date() }) {
  * Sugerido de pedido de fruver por sede para la entrega dada.
  * Las consultas van en serie: el pool tiene una sola conexión.
  */
-export async function calcularSugerido({ pool, inventario, entrega, dias, momento = new Date() }) {
+export async function calcularSugerido({ pool, inventario, entrega, dias, momento = new Date(), maxEdadInventarioMs }) {
   const { fecha: hoy, hora } = ahoraColombia(momento);
   const ayer = sumarDias(hoy, -1);
   const desde = sumarDias(hoy, -7 * (SEMANAS_HISTORIA + SEMANAS_MARGEN));
@@ -42,7 +44,9 @@ export async function calcularSugerido({ pool, inventario, entrega, dias, moment
   const items = [...new Set(ventas.map((v) => v.item))];
 
   // SIESA (red, ~6 s) corre mientras se hacen las consultas chicas de la base.
-  const pedidoInventario = inventario.consultar(items).catch((error) => error);
+  // `maxEdadInventarioMs`: qué tan vieja puede ser la lectura de SIESA (sin dato, la del cliente: 2 min).
+  const pedidoInventario = inventario.consultar(items, maxEdadInventarioMs ? { maxEdadMs: maxEdadInventarioMs } : undefined)
+    .catch((error) => error);
   // La quincena se aprende con 12 semanas hasta el último dato: los días abiertos
   // se piden desde ahí (cubre también las 8 semanas de la historia).
   const quincenaDesde = sumarDias(ultimoDato || ayer, -DIAS_ENTRENO_QUINCENA + 1);
@@ -54,6 +58,11 @@ export async function calcularSugerido({ pool, inventario, entrega, dias, moment
   const perfiles = await consultarPerfilHorario(pool, { desde: sumarDias(hoy, -28), hasta: ayer, diaIso: diaIso(hoy) });
   const compras = await consultarCompras(pool, { desde: mermaDesde, hasta: ayer, items });
   const maestro = await consultarMaestro(pool);
+  // Temporada: el año pasado alrededor de los días de hoy a la entrega y los que cubre.
+  const { cobertura } = ventanas(hoy, entrega, dias);
+  const ventaAnioAnterior = AJUSTE_ESTACIONAL
+    ? await consultarVentaConsolidada(pool, { ...rangoEstacional(hoy, cobertura.at(-1)), excluir: ACOPIO.codigo })
+    : null;
 
   const stock = await pedidoInventario;
   if (stock instanceof Error) {
@@ -63,6 +72,6 @@ export async function calcularSugerido({ pool, inventario, entrega, dias, moment
 
   return armarSugerido({
     hoy, hora, entrega, dias, ultimoDato, mermaDesde,
-    ventas, abiertas, perfiles, compras, maestro, inventario: stock, ventaDiaria,
+    ventas, abiertas, perfiles, compras, maestro, inventario: stock, ventaDiaria, ventaAnioAnterior,
   });
 }

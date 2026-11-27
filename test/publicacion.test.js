@@ -14,19 +14,24 @@ const respuestaFalsa = () => {
 const poolProhibido = { query: () => { throw new Error("no debía consultar la base"); } };
 const reloj = (hora) => () => ({ fecha: "2026-11-09", hora });
 
-describe("publicación del sugerido a las 4:00 p. m.", () => {
-  it("la frontera es exactamente las 16:00", () => {
-    assert.equal(sugeridoPublicado(15 + 59 / 60), false);
-    assert.equal(sugeridoPublicado(16), true);
-    assert.equal(sugeridoPublicado(23.5), true);
-    assert.equal(sugeridoPublicado(0), false);
+/* Compras, 2026-11-27: las sedes envían el pedido «a cualquier hora». El portón de las 4:00 p. m. sigue en el
+   código, apagado (RESTRINGIR_HORARIO_SUGERIDO), por si se vuelve a pedir. */
+describe("horario del sugerido: a cualquier hora", () => {
+  it("abierto a cualquier hora del día", () => {
+    for (const hora of [0, 9, 12.5, 15 + 59 / 60, 16, 23.5]) assert.equal(sugeridoPublicado(hora), true, `hora ${hora}`);
   });
 
-  it("Sugerido responde en espera y no toca la base antes de la hora", async () => {
+  it("si se vuelve a restringir, la frontera es exactamente las 16:00", () => {
+    assert.equal(sugeridoPublicado(15 + 59 / 60, true), false);
+    assert.equal(sugeridoPublicado(16, true), true);
+    assert.equal(sugeridoPublicado(23.5, true), true);
+    assert.equal(sugeridoPublicado(0, true), false);
+  });
+
+  it("Sugerido no espera a las 4:00 p. m.: a las 9:00 ya llega a validar los parámetros", async () => {
     const r = respuestaFalsa();
-    await manejadorSugerido({ pool: poolProhibido, inventario: {}, reloj: reloj(15.5) })({ query: {} }, r);
-    assert.equal(r.codigo, 200);
-    assert.deepEqual(r.cuerpo, { ok: true, data: { espera: true, publicaA: "4:00 p. m." } });
+    await manejadorSugerido({ pool: poolProhibido, inventario: {}, reloj: reloj(9) })({ query: { entrega: "2026-11-09" } }, r);
+    assert.equal(r.codigo, 400);
   });
 
   it("Sugerido pasa a calcular desde la hora", async () => {
@@ -42,12 +47,10 @@ describe("publicación del sugerido a las 4:00 p. m.", () => {
     assert.equal(r.codigo, 400);
   });
 
-  it("no deja enviar antes de la hora", () => {
-    const r = respuestaFalsa();
+  it("deja enviar en la mañana", () => {
     let siguio = false;
-    sugeridoAbierto(reloj(9))({}, r, () => { siguio = true; });
-    assert.equal(siguio, false);
-    assert.equal(r.codigo, 409);
+    sugeridoAbierto(reloj(9))({}, respuestaFalsa(), () => { siguio = true; });
+    assert.equal(siguio, true);
   });
 
   it("deja enviar desde la hora", () => {

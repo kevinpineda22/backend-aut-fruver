@@ -74,7 +74,7 @@ export function crearFlujoEntrada({ supabase, envio, ahora = () => new Date(), u
     if (!envio.sandbox() && !envio.verificable()) {
       throw new ErrorPublico("Falta configurar la consulta de entradas en SIESA: sin ella no se puede evitar un duplicado, y no se envía.", 503);
     }
-    const prep = prepararEnvioEntrada(actual.estado, accion.nit, { usuario, ahora: ahora() });
+    const prep = prepararEnvioEntrada(actual.estado, { nit: accion.nit, entrada: accion.entrada }, { usuario, ahora: ahora() });
     await guardar(entrega, accion.version, prep.estado, { ...accion, entrega },
       { ...prep.evento, tipo: accion.tipo, usuario, usuario_id: usuarioId });
 

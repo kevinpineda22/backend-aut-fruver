@@ -118,6 +118,35 @@ describe("aplicarEnvios", () => {
     assert.deepEqual(r.envios.map((e) => [e.bodega, e.enviado]), [["PV001", false], ["00301", true]]);
     assert.equal(r.envios[1].enviadoPor, "lider@x.com");
   });
+
+  it("«Revisar inventario» y la nota del líder llegan al comprador (reunión 2026-11-25)", () => {
+    const leido = leerEnvio({
+      bodega: "00301", sedeNombre: "Girardota Parque", entrega: "2026-11-07", dias: 1, nota: "  El tomate llegó muy maduro ayer.  ",
+      parametros: { hoy: "2026-11-06" },
+      lineas: [
+        { item: "5098", descripcion: "TOMATE", sugerido: 85, cantidad: 100, revisarInventario: true },
+        { item: "5028", descripcion: "COCO", sugerido: 0, cantidad: 0, revisarInventario: true }, // no va: no se marca
+        { item: "5015", descripcion: "BROCOLI", sugerido: 4, cantidad: 4, revisarInventario: "si" }, // solo true cuenta
+      ],
+    });
+    assert.deepEqual(leido.envio.parametros, { hoy: "2026-11-06", notaComprador: "El tomate llegó muy maduro ayer.", revisarInventario: ["5098"] });
+
+    const guardado = respuestaEnvio({
+      id: 2, bodega: "00301", sede_nombre: "Girardota Parque", fecha_entrega: "2026-11-07", dias: 1,
+      enviado_por: "lider@x.com", enviado_en: "2026-11-06T13:00:00Z", parametros: leido.envio.parametros,
+      fruver_envio_lineas: leido.lineas,
+    });
+    assert.equal(guardado.nota, "El tomate llegó muy maduro ayer.");
+    assert.deepEqual(guardado.lineas.map((l) => [l.item, l.revisarInventario]), [["5098", true], ["5015", false]]);
+
+    const r = aplicarEnvios(sugerido, [guardado]);
+    assert.equal(r.envios[1].nota, "El tomate llegó muy maduro ayer.");
+    assert.deepEqual(r.envios[1].revisarInventario, ["5098"]);
+    assert.equal(r.items.find((i) => i.item === "5098").sedes["00301"].revisarInventario, true);
+    // Un pedido viejo, sin estos campos, sigue igual.
+    assert.equal(envio.nota, null);
+    assert.equal(envio.lineas[0].revisarInventario, false);
+  });
 });
 
 describe("leerRango", () => {

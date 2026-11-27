@@ -151,3 +151,17 @@ test("ruta: Recibo registra los motivos con el usuario de la sesión", async () 
     assert.equal(s.guardados[0].p_evento.tipo, "recibo_novedades");
   } finally { s.cerrar(); }
 });
+
+test("dos compras y dos llegadas del mismo producto se ven por separado (reunión 2026-11-25)", () => {
+  const e = estado();
+  e.compras.push({ id: id(4), item: "10", nit: "900", proveedor: "Agro A", cantidad: 55.8, costo: 5000 });
+  let r = aplicarReciboCiego(e, [{ solicitud: id(210), item: "10", cantidad: 50 }], "900", new Date("2026-11-25T10:15:00Z")).estado;
+  r = aplicarReciboCiego(r, [{ solicitud: id(211), item: "10", cantidad: 30 }], "900", new Date("2026-11-25T14:30:00Z")).estado;
+  const tomate = facturasProveedores(r)[0].lineas.find((l) => l.item === "10");
+  assert.deepEqual(tomate.compras.map((c) => [c.cantidad, c.costo]), [[60, 2000], [55.8, 5000]]);
+  assert.deepEqual(tomate.recibos, [{ cantidad: 50, en: "2026-11-25T10:15:00.000Z" }, { cantidad: 30, en: "2026-11-25T14:30:00.000Z" }]);
+  // Cada compra con su costo (Contabilidad, 2026-11-27): los 80 recibidos llenan primero la compra 1 (60 a $2.000)
+  // y el resto va a la compra 2 (20 a $5.000). Ya no se valoriza al costo promedio.
+  assert.deepEqual(tomate.compras.map((c) => [c.recibido, c.valorRecibido]), [[60, 120000], [20, 100000]]);
+  assert.equal(tomate.valorRecibido, 220000);
+});

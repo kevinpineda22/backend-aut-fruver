@@ -37,11 +37,13 @@ export const MERMA_MAXIMA = 0.25;
 export const FACTOR_ARMADO = 1.5;
 export const DIAS_COBERTURA_MAX = 4;
 export const DIAS_ENTREGA_MAX = 7;
-/** Restricción desactivada temporalmente durante las pruebas operativas. */
+/** Las sedes ven el sugerido y envían el pedido a cualquier hora (Compras, 2026-11-27): el líder va
+    anotando durante el día (al mediodía, cuando se le acaba la papa criolla). El portón de las 4:00 p. m.
+    queda apagado; si se vuelve a pedir, se prende acá. */
 export const RESTRINGIR_HORARIO_SUGERIDO = false;
 export const HORA_PUBLICACION = 16;
 export const HORA_PUBLICACION_TEXTO = "4:00 p. m.";
-export const sugeridoPublicado = (hora) => !RESTRINGIR_HORARIO_SUGERIDO || hora >= HORA_PUBLICACION;
+export const sugeridoPublicado = (hora, restringir = RESTRINGIR_HORARIO_SUGERIDO) => !restringir || hora >= HORA_PUBLICACION;
 
 export function sumarDias(fecha, dias) {
   const d = new Date(`${fecha}T00:00:00Z`);
@@ -154,6 +156,77 @@ export function indiceQuincena(totales, abiertasPorSede) {
     .filter(([, [, k]]) => k >= MINIMO_FASE_QUINCENA)
     .map(([fase, [s, k]]) => [fase, s / k])
     .sort((a, b) => a[0] - b[0]));
+}
+
+/* ---------------------------------------------------------------------------
+   Temporada (lo que pasó el año pasado en estas mismas fechas)
+
+   El coco vende en diciembre 2 a 3 veces lo de las 6 semanas anteriores (×2,13
+   en 2024, ×3,36 en 2025); el mango tommy ×1,3–1,65; el brócoli ×0,79 los dos
+   años. La media de 6 semanas no puede saberlo: mira hacia atrás, no al año
+   pasado (reunión 2026-11-25). Por producto, con la venta de TODAS las sedes:
+
+     factor = venta diaria de hace 364 días (±3 días: el mismo día de la semana)
+              ÷ venta diaria de las 6 semanas anteriores a esa ventana
+
+   y se aplica LA MITAD del efecto, acotado entre ×0,6 y ×2,5. Medido
+   2026-11-27 (producto×día, todas las sedes, error ponderado en plata):
+   Navidad 2025 29,8 → 27,7 %; fin de año 50,5 → 47,7 %; enero 36,3 → 33,4 %;
+   feb–nov 2026 32,0 → 29,7 %; Semana Santa 34,8 → 34,1 % (con el factor entero
+   empeoraba: la fecha se mueve de un año a otro). Las dos ventanas no se
+   pisan: con 3 días compartidos el factor salía diluido y medía peor. Un
+   producto que el año pasado se vendió menos de la mitad de los días de la
+   base (recién lanzado: el domo de tomate cherry daba ×19) no lleva factor.
+   Con esa guarda: Navidad 27,6 %, enero 33,3 %, Semana Santa 33,8 %, feb–nov
+   29,6 %. Sin historia del año pasado, factor 1.
+   --------------------------------------------------------------------------- */
+
+/** Apagado = sin factor de temporada. */
+export const AJUSTE_ESTACIONAL = true;
+export const DIAS_ANIO = 364; // 52 semanas: cae el mismo día de la semana
+export const VENTANA_ESTACIONAL = 3;
+export const PESO_ESTACIONAL = 0.5;
+export const FACTOR_ESTACIONAL_MIN = 0.6;
+export const FACTOR_ESTACIONAL_MAX = 2.5;
+/** Días con venta que tiene que tener la base del año pasado (de 42). */
+export const DIAS_MINIMOS_ESTACIONAL = 21;
+
+/** Fechas del año pasado que necesita el factor de las fechas `[desde, hasta]`. */
+export function rangoEstacional(desde, hasta) {
+  return {
+    desde: sumarDias(desde, -DIAS_ANIO - SEMANAS_HISTORIA * 7 - VENTANA_ESTACIONAL),
+    hasta: sumarDias(hasta, -DIAS_ANIO + VENTANA_ESTACIONAL),
+  };
+}
+
+/**
+ * Factor de temporada de un producto para `fecha`.
+ * @param {Map} ventas   fecha → unidades del producto (todas las sedes)
+ * @param {Set} abiertos fechas en que se vendió fruver (un día cerrado no cuenta como 0)
+ * @returns {{ crudo: number|null, factor: number }}
+ */
+export function factorEstacional(ventas, abiertos, fecha) {
+  const pasado = sumarDias(fecha, -DIAS_ANIO);
+  const medir = (desde, hasta) => {
+    let suma = 0;
+    let dias = 0;
+    let conVenta = 0;
+    for (let f = desde; f <= hasta; f = sumarDias(f, 1)) {
+      if (!abiertos.has(f)) continue;
+      const u = Number(ventas?.get(f)) || 0;
+      suma += u;
+      dias += 1;
+      if (u > 0) conVenta += 1;
+    }
+    return { promedio: dias ? suma / dias : null, conVenta };
+  };
+  const pico = medir(sumarDias(pasado, -VENTANA_ESTACIONAL), sumarDias(pasado, VENTANA_ESTACIONAL)).promedio;
+  const base = medir(sumarDias(pasado, -SEMANAS_HISTORIA * 7 - VENTANA_ESTACIONAL), sumarDias(pasado, -VENTANA_ESTACIONAL - 1));
+  const antes = base.promedio;
+  if (pico == null || !(antes > 0) || base.conVenta < DIAS_MINIMOS_ESTACIONAL) return { crudo: null, factor: 1 };
+  const crudo = pico / antes;
+  const factor = Math.min(FACTOR_ESTACIONAL_MAX, Math.max(FACTOR_ESTACIONAL_MIN, 1 + PESO_ESTACIONAL * (crudo - 1)));
+  return { crudo, factor };
 }
 
 /**

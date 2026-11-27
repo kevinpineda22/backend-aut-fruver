@@ -5,8 +5,8 @@
 
 import { ACOPIO, nombreSede, ordenarSedes } from "../sedes.js";
 import {
-  AJUSTE_QUINCENA, calcularLinea, calcularMerma, faseQuincena, fechasComparables, fraccionRestante,
-  indiceQuincena, redondear, seArmaEnTienda, ventaEsperada, ventanas,
+  AJUSTE_ESTACIONAL, AJUSTE_QUINCENA, calcularLinea, calcularMerma, factorEstacional, faseQuincena, fechasComparables,
+  fraccionRestante, indiceQuincena, redondear, seArmaEnTienda, ventaEsperada, ventanas,
 } from "./reglas.js";
 
 const un = (valor) => Math.round((Number(valor) || 0) * 10) / 10;
@@ -37,10 +37,13 @@ function agrupar(filas, clave, valor) {
  * @param {{ porItem: Map, fallidos: Set, consultadoEn: string }} p.inventario
  * @param {Array}  [p.ventaDiaria] { fecha, bodega, ventas } en plata, para el índice
  *                                 de quincena. Sin esto, no hay ajuste.
+ * @param {Array}  [p.ventaAnioAnterior] { fecha, item, unidades } de todas las sedes,
+ *                                 alrededor de estas fechas el año pasado: factor de
+ *                                 temporada. Sin esto, no hay ajuste.
  */
 export function armarSugerido({
   hoy, hora, entrega, dias, ultimoDato, mermaDesde,
-  ventas, abiertas, perfiles, compras, maestro, inventario, ventaDiaria = null,
+  ventas, abiertas, perfiles, compras, maestro, inventario, ventaDiaria = null, ventaAnioAnterior = null,
 }) {
   const sedes = ordenarSedes(ventas.map((v) => v.bodega).filter((b) => b !== ACOPIO.codigo));
   const abiertasPorSede = new Map(
@@ -49,6 +52,24 @@ export function armarSugerido({
   const indice = AJUSTE_QUINCENA && ventaDiaria?.length
     ? indiceQuincena(ventaDiaria.filter((t) => t.bodega !== ACOPIO.codigo), abiertasPorSede)
     : null;
+  // Temporada: por producto, con la venta de todas las sedes el año pasado.
+  const conTemporada = AJUSTE_ESTACIONAL && ventaAnioAnterior?.length > 0;
+  const anioAnterior = new Map();
+  const abiertosAnioAnterior = new Set();
+  for (const v of conTemporada ? ventaAnioAnterior : []) {
+    const item = String(v.item);
+    if (!anioAnterior.has(item)) anioAnterior.set(item, new Map());
+    anioAnterior.get(item).set(v.fecha, Number(v.unidades) || 0);
+    if (Number(v.unidades) > 0) abiertosAnioAnterior.add(v.fecha);
+  }
+  const temporadas = new Map();
+  const temporada = (item, fecha) => {
+    if (!conTemporada) return { crudo: null, factor: 1 };
+    const clave = `${item}|${fecha}`;
+    if (!temporadas.has(clave)) temporadas.set(clave, factorEstacional(anioAnterior.get(item), abiertosAnioAnterior, fecha));
+    return temporadas.get(clave);
+  };
+
   const perfilPorSede = new Map(
     [...agrupar(perfiles, (p) => p.bodega, (p) => [Number(p.hora), Number(p.ventas)])].map(([b, horas]) => [b, new Map(horas)]),
   );
@@ -86,7 +107,8 @@ export function armarSugerido({
       const hist = historia.get(`${sede}|${item}`);
       if (!hist) continue;
       const abiertasSede = abiertasPorSede.get(sede) || new Set();
-      const esperada = (fecha) => ventaEsperada(hist, fechasComparables(fecha, abiertasSede, ultimoDato), indice, fecha);
+      const esperada = (fecha) => ventaEsperada(hist, fechasComparables(fecha, abiertasSede, ultimoDato), indice, fecha)
+        * temporada(item, fecha).factor;
       const pendienteHoy = esperada(hoy) * (fraccionHoy.get(sede) || 0);
       const antesDeEntrega = antes.reduce((s, f) => s + esperada(f), 0);
       const ventaCobertura = cobertura.reduce((s, f) => s + esperada(f), 0);
@@ -115,6 +137,9 @@ export function armarSugerido({
       ? null
       : redondear(Math.max(0, pedidoTiendas - acopioDisponible));
     const precio = compra?.ultimo_precio == null ? null : Math.round(Number(compra.ultimo_precio));
+    // Lo que movió la temporada en los días que cubre el pedido (para explicárselo al líder).
+    const deCobertura = cobertura.map((f) => temporada(item, f));
+    const crudos = deCobertura.map((t) => t.crudo).filter((x) => x != null);
 
     items.push({
       item,
@@ -122,6 +147,11 @@ export function armarSugerido({
       subgrupo: datos.subgrupo,
       um: umPorItem.get(item) || null,
       merma: Math.round(merma * 1000) / 1000,
+      // factor = lo que se aplicó; anioAnterior = cuánto cambió la venta el año pasado en estas fechas.
+      temporada: conTemporada ? {
+        factor: Math.round((deCobertura.reduce((s, t) => s + t.factor, 0) / deCobertura.length) * 100) / 100,
+        anioAnterior: crudos.length ? Math.round((crudos.reduce((s, x) => s + x, 0) / crudos.length) * 100) / 100 : null,
+      } : null,
       armado,
       sinInventario,
       ultimoPrecio: precio,
@@ -146,6 +176,7 @@ export function armarSugerido({
         indice: Object.fromEntries([...indice].map(([fase, f]) => [fase, Math.round(f * 1000) / 1000])),
         dias: Object.fromEntries([hoy, ...antes, ...cobertura].map((f) => [f, Math.round((indice.get(faseQuincena(f)) ?? 1) * 1000) / 1000])),
       },
+      temporada: conTemporada,
     },
     acopio: ACOPIO,
     sedes: sedes.map((codigo) => ({ codigo, nombre: nombreSede(codigo) })),
