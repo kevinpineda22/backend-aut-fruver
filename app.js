@@ -40,6 +40,7 @@ import { rutasPrecios } from "./src/precios/rutas.js";
 import { rutasOperaciones } from "./src/operaciones/rutas.js";
 import { crearEnvioEntrada } from "./src/siesa/entradaEnvio.js";
 import { crearFlujoEntrada } from "./src/siesa/entradaFlujo.js";
+import { crearEnvioDespacho, crearFlujoDespacho } from "./src/siesa/despachoEnvio.js";
 import { rutasNovedades } from "./src/novedades/rutas.js";
 import { rutasMargen } from "./src/margen/rutas.js";
 import { rutasImportar } from "./src/envios/importar.js";
@@ -92,6 +93,8 @@ const proveedoresSiesa = crearClienteProveedoresSiesa({ almacen: crearAlmacenPro
 // Entrada de almacén a SIESA (conector 263231): apagada sin FRUVER_ENTRADA_SIESA=1 o FRUVER_SIESA_SANDBOX=1.
 const envioEntrada = crearEnvioEntrada();
 const flujoEntrada = crearFlujoEntrada({ supabase, envio: envioEntrada });
+// Despacho a SIESA (CTI 67, conector 249486): apagado sin FRUVER_DESPACHO_SIESA=1 o FRUVER_SIESA_SANDBOX=1.
+const flujoDespacho = crearFlujoDespacho({ supabase, envio: crearEnvioDespacho() });
 
 console.log(`[auth] FRUVER_AUTH=${modo}`);
 
@@ -193,7 +196,7 @@ for (const seccion of ["compra", "recibo", "despacho", "seguimiento", "auditoria
   app.use(`/api/fruver/operaciones/${seccion}`,
     requiereModulo(RUTAS[seccion], { modo: "enforce", resolverAcceso }),
     (req, _res, next) => { req.fruverSeccion = seccion; next(); },
-    rutasOperaciones({ supabase, pool, inventario, proveedoresSiesa, flujoEntrada }));
+    rutasOperaciones({ supabase, pool, inventario, proveedoresSiesa, flujoEntrada, flujoDespacho }));
 }
 
 // Averías y transformaciones (sql/007): la sede reporta; Auditoría ve todo y genera los planos.

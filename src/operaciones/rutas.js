@@ -21,13 +21,13 @@ const permisos = { abrir: ["compra"], pedidos: ["compra"], compra: ["compra"], c
   entrada_siesa: ["auditoria"], entrada_siesa_anular: ["auditoria"], entrada_siesa_enviar: ["auditoria"],
   // Cierre del día: módulo propio (reunión 2026-11-25) para quien cuenta en el CEDI; Auditoría lo sigue viendo.
   conteo_cedi: ["auditoria", "cierre"], conteo_cedi_reabrir: ["auditoria", "cierre"],
-  plano_despacho: ["auditoria"], recibo_tienda: ["tienda"] };
+  plano_despacho: ["auditoria"], despacho_siesa_enviar: ["auditoria"], recibo_tienda: ["tienda"] };
 export const seccionesDeAccion = (a) => a.tipo === "ajuste"
   ? [({ compras: "compra", recibos: "recibo", despachos: "despacho" })[a.coleccion]] : permisos[a.tipo] || [];
 const tabla = "fruver_operaciones";
 
 export function rutasOperaciones({ supabase, pool, inventario, calcular = calcularSugerido, leerEnvios = enviosEntre,
-  catalogo = consultarCatalogoFruver, proveedoresSiesa = null, flujoEntrada = null, historialProveedores = null }) {
+  catalogo = consultarCatalogoFruver, proveedoresSiesa = null, flujoEntrada = null, flujoDespacho = null, historialProveedores = null }) {
   const router = express.Router();
   const verificarNits = crearVerificadorNit(proveedoresSiesa);
   const historial = historialProveedores || (pool ? crearHistorialProveedores({ pool }) : null);
@@ -63,7 +63,7 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
       ...(["despacho", "auditoria"].includes(req.fruverSeccion) && { reporteDespacho: reporteDespacho(operacion.estado),
         camiones: resumenCamiones(operacion.estado), planos: resumenPlanos(operacion.estado) }),
       ...(req.fruverSeccion === "auditoria" && { facturas: facturasProveedores(operacion.estado), recibosTienda: auditoriaRecibosTienda(operacion.estado),
-        envioEntrada: flujoEntrada?.modo() || "apagado" }) } : null });
+        envioEntrada: flujoEntrada?.modo() || "apagado", envioDespacho: flujoDespacho?.modo() || "apagado" }) } : null });
   }));
   // Productos de fruver para el conteo del CEDI: cualquiera puede haber quedado, no solo los pedidos hoy.
   router.get("/catalogo", manejar(async (req, res) => {
@@ -150,6 +150,12 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
       if (!actual) throw new ErrorPublico("Todavía no hay operación para esta entrega.", 409);
       if (!flujoEntrada) throw new ErrorPublico("El envío a SIESA no está configurado en este servidor.", 503);
       const data = await flujoEntrada.enviar({ entrega, actual, accion, usuario: req.usuario.email, usuarioId: req.usuario.userId || null });
+      return res.status(201).json({ ok: true, data });
+    }
+    if (accion.tipo === "despacho_siesa_enviar") {
+      if (!actual) throw new ErrorPublico("Todavía no hay operación para esta entrega.", 409);
+      if (!flujoDespacho) throw new ErrorPublico("El envío a SIESA no está configurado en este servidor.", 503);
+      const data = await flujoDespacho.enviar({ entrega, actual, accion, usuario: req.usuario.email, usuarioId: req.usuario.userId || null });
       return res.status(201).json({ ok: true, data });
     }
     let estado;

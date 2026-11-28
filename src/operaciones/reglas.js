@@ -3,7 +3,7 @@ import { ErrorPublico, fechaValida } from "../http.js";
 import { CONECTOR_ENTRADA, ErrorEntrada, armarEntradaAlmacen, leerFactura, valorEnPesos } from "../siesa/entradaAlmacen.js";
 import { inicialDespacho, inventarioContado, leerConteo } from "./cierreDia.js";
 import { cambiosDesdeCierre, leerCamion } from "./camiones.js";
-import { leerPlano } from "./planoDespacho.js";
+import { leerEnvioDespacho, leerPlano } from "./planoDespacho.js";
 import { leerReciboTienda } from "./reciboTienda.js";
 
 export const redondear = (n) => Math.round((n + Number.EPSILON) * 1000) / 1000;
@@ -40,11 +40,12 @@ export function leerAccion(body) {
   if (!body || !uuid(body.solicitud) || !Number.isSafeInteger(body.version) || body.version < 0) {
     fallar("Recargue la operación: faltan su identificador o versión.");
   }
-  if (!["abrir", "pedidos", "compra", "compras", "recibo", "recibo_ciego", "recibo_novedades", "despacho", "despachos", "ajuste", "costo", "entrada_siesa", "entrada_siesa_anular", "entrada_siesa_enviar", "conteo_cedi", "conteo_cedi_reabrir", "despacho_producto", "cierre_camion", "plano_despacho", "recibo_tienda"].includes(body.tipo)) fallar("La operación no es válida.");
+  if (!["abrir", "pedidos", "compra", "compras", "recibo", "recibo_ciego", "recibo_novedades", "despacho", "despachos", "ajuste", "costo", "entrada_siesa", "entrada_siesa_anular", "entrada_siesa_enviar", "conteo_cedi", "conteo_cedi_reabrir", "despacho_producto", "cierre_camion", "plano_despacho", "despacho_siesa_enviar", "recibo_tienda"].includes(body.tipo)) fallar("La operación no es válida.");
   const a = { solicitud: body.solicitud, version: body.version, tipo: body.tipo };
   if (["conteo_cedi", "conteo_cedi_reabrir"].includes(a.tipo)) return leerConteo(body, a);
   if (a.tipo === "cierre_camion") return leerCamion(body, a);
   if (a.tipo === "plano_despacho") return leerPlano(body, a);
+  if (a.tipo === "despacho_siesa_enviar") return leerEnvioDespacho(body, a);
   if (a.tipo === "recibo_tienda") return leerReciboTienda(body, a);
   if (["entrada_siesa", "entrada_siesa_anular", "entrada_siesa_enviar"].includes(a.tipo)) {
     if (typeof body.nit !== "string" || !body.nit.trim() || body.nit.length > 100) fallar("Seleccione el proveedor de la entrada.");
@@ -451,7 +452,8 @@ export function prepararEnvioEntrada(estado, destino, { usuario, ahora = new Dat
 }
 
 const MOTIVOS_ENVIO = {
-  enviado: (e) => e.externa ? `La entrada ya estaba en SIESA (${e.docto}): se adoptó, no se creó otra.` : `Entrada enviada a SIESA: ${e.docto}.`,
+  enviado: (e) => (e.externa ? `La entrada ya estaba en SIESA (${e.docto}): se adoptó, no se creó otra.` : `Entrada enviada a SIESA: ${e.docto}.`)
+    + (e.estadoSiesa === "aprobada" ? " Aprobada." : e.estadoSiesa === "elaboracion" ? " Quedó en elaboración: falta aprobarla en SIESA." : ""),
   fallido: (e) => `No se envió a SIESA: ${e.detalle}`,
   incierto: (e) => `Se envió a SIESA y no se pudo comprobar que llegó: ${e.detalle}`,
 };
@@ -467,8 +469,9 @@ export function cerrarEnvioEntrada(estado, id, r, { ahora = new Date() } = {}) {
   delete entrada.estadoPrevio;
   delete entrada.enviandoDesde;
   Object.assign(entrada, { estado: final, detalle: r.detalle || null, docto: r.docto || entrada.docto || null,
-    externa: Boolean(r.externa), sandbox: Boolean(r.sandbox), resueltoEn: ahora.toISOString() });
+    externa: Boolean(r.externa), sandbox: Boolean(r.sandbox), estadoSiesa: r.estadoSiesa || null, resueltoEn: ahora.toISOString() });
   if (!entrada.docto) delete entrada.docto;
+  if (!entrada.estadoSiesa) delete entrada.estadoSiesa;
   if (!entrada.externa) delete entrada.externa;
   if (!entrada.sandbox) delete entrada.sandbox;
   return { estado: nuevo, entrada: { ...entrada }, evento: { antes, despues: { ...entrada }, alertas: alertasEstado(nuevo),

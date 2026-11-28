@@ -1,11 +1,12 @@
 import express from "express";
 import { ErrorPublico, fechaValida, respuestaError } from "../http.js";
 import { ahoraColombia, sumarDias } from "../pedidos/reglas.js";
+import { consultarItemsMaestro } from "../pedidos/consultas.js";
 import { consultarCatalogoFruver } from "../pedidos/servicio.js";
 import { NOMBRES_SEDES } from "../sedes.js";
 import { COSTOS_FIJOS_INICIALES, CONVERSIONES, TRANSFORMADOS } from "./conversiones.js";
 import { MOTIVOS_AVERIA, TIPOS, costearTransformacion, costosDeCompra, leerFechaReporte, leerReporte, planoAverias,
-  planoTransformaciones, productosReportables, vigentes } from "./reglas.js";
+  origenesSinCatalogo, planoTransformaciones, productosReportables, vigentes } from "./reglas.js";
 
 /* Averías y transformaciones (sql/007_novedades_sede.sql).
    - `sede` (permiso del líder): reportar y quitar lo de su sede del día.
@@ -16,12 +17,18 @@ const SEDES = Object.entries(NOMBRES_SEDES).map(([codigo, nombre]) => ({ codigo,
 const CACHE_CATALOGO_MS = 30 * 60 * 1000;
 const tipoBase = (t) => (t === "averias" ? "averia" : t === "transformaciones" ? "transformacion" : null);
 
-export function rutasNovedades({ supabase, pool, catalogo = consultarCatalogoFruver, reloj = () => new Date() }) {
+export function rutasNovedades({ supabase, pool, catalogo = consultarCatalogoFruver, maestro = (items) => consultarItemsMaestro(pool, items),
+  reloj = () => new Date() }) {
   const router = express.Router();
   // El catálogo sale de la réplica (varios segundos): una copia por instancia, 30 min.
   let cache = null;
   const productos = async () => {
-    if (!cache || reloj() - cache.en > CACHE_CATALOGO_MS) cache = { en: reloj(), mapa: productosReportables(await catalogo({ pool })) };
+    if (!cache || reloj() - cache.en > CACHE_CATALOGO_MS) {
+      const vendidos = await catalogo({ pool });
+      // Lo que solo existe para transformarse (OFERTA para paqueteo) no está en lo vendido: va del maestro.
+      const faltan = origenesSinCatalogo(productosReportables(vendidos));
+      cache = { en: reloj(), mapa: productosReportables(vendidos, faltan.length ? await maestro(faltan) : []) };
+    }
     return cache.mapa;
   };
   const manejar = (accion) => async (req, res) => {

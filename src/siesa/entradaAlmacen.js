@@ -6,8 +6,11 @@
    Lo que el conector trae FIJO (definición en Connekta, 2026-11-24) y por eso no
    viaja acá: C.O. del documento 001, clase 408 (entrada directa), concepto 401,
    motivo 01, comprador 901150440, COP, impuestos los liquida SIESA (por ítem y
-   proveedor), consecutivo automático y ESTADO 0 = EN ELABORACIÓN: la entrada
-   llega como borrador y alguien la aprueba en SIESA antes de sumar inventario.
+   proveedor), consecutivo automático y el ESTADO. Hasta el 2026-11-27 era 0 = EN
+   ELABORACIÓN (alguien la aprobaba en SIESA); Johan pidió que entre APROBADA
+   (1), y eso se cambia en la definición del conector, no acá. Como no viaja, el
+   backend no puede asegurarlo: lo LEE en la relectura (`estadoSiesa`) y avisa
+   si SIESA la dejó en elaboración.
 
    Lo que sí viaja y por qué (medido en la réplica, CEA de fruver en PV009):
    - CO_movimiento 009 y Unidad_negocio 002: así entra el fruver. Carnes usa

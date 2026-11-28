@@ -238,6 +238,7 @@ Tablas en el Supabase de la intranet (`sql/002_pedidos_enviados.sql`):
 | Correr `sql/005_fotos_sugerido.sql` y poner `CRON_SECRET` en Vercel | Sin las dos, la foto diaria del sugerido no se guarda. Cada día sin foto es un dato perdido para siempre. |
 | Sección "Sugerido contra comprado" | Con unas semanas de fotos: lo que recomendó el sistema contra la compra real de SIESA y la venta real, por producto. |
 | **Entrada de almacén: prender el envío** | El código está (§6.1), apagado. Falta: registrar la consulta `merkahorro_fruver_entradas` en Connekta (docs/CONSULTA_ENTRADAS_CONNEKTA.md), probar en sandbox, la orden a Contabilidad (2026-11-27: «están esperando nuestra orden» para dejar de digitar la CEA) y recién ahí `FRUVER_ENTRADA_SIESA=1`. |
+| **Despacho a SIESA: prender el envío** | El código está (§6.5), apagado. El 249486 tiene CTI / 67 / estado 1, pero **motivo 03 y UN 001**, y hoy el despacho va con **02 / 002**. Falta: copiarlo en un conector propio con 02 / 002 y cambiar `CONECTOR_DESPACHO`, probar en sandbox, acordar con Viviana el día en que deja el Excel del despacho y recién ahí `FRUVER_DESPACHO_SIESA=1`. |
 | Correr `sql/006_proveedores_siesa.sql` antes del deploy | Sin ella, la ficha abre con aviso pero no guarda dirección ni local, y no hay copia de SIESA de respaldo. |
 | Teléfono y dirección desde SIESA | La consulta de Connekta no los trae. Si Johan le agrega columnas (`telefono`, `direccion`, `contacto`, `correo`), la ficha ya los muestra. |
 | Proveedor en el front del recibo a ciegas | El backend ya lo acepta (§4). Sin él, un producto comprado a dos proveedores y recibido a ciegas no se puede medir en Cumplimiento. |
@@ -273,7 +274,7 @@ Pedido (punto 2): «la entrada de almacén a SIESA se hace en recibo, no en comp
 |---|---|---|
 | `prueba` | Entrada aprobada — todavía no se envió | Enviar · Anular |
 | `enviando` | Enviando a SIESA desde las HH:MM | Esperar (10 min) |
-| `enviado` | En SIESA como CEA-… (azul, **nunca verde**: queda en elaboración hasta que la aprueben allá) | Nada: se anula en SIESA |
+| `enviado` | En SIESA como CEA-… (azul, **nunca verde**). Dice si quedó aprobada o en elaboración, según lo que lee de SIESA (`estadoSiesa`); en elaboración, aviso ámbar | Nada: se anula en SIESA |
 | `fallido` | No se envió (con el motivo de SIESA) | Reintentar · Anular |
 | `incierto` | Envío sin confirmar — «no la suba con el Excel» | Verificar en SIESA y reintentar (no se anula) |
 
@@ -288,7 +289,7 @@ Pedido (punto 2): «la entrada de almacén a SIESA se hace en recibo, no en comp
 | Tests | `test/entrada-almacen.test.js`, `entrada-envio.test.js`, `entrada-flujo.test.js`, front `AuditoriaEntrada.test.jsx` |
 
 **Conector 263231 `Entrada_Compras_Merkahorro`** (copia; el 202597 es el original):
-- Fijo en el conector: C.O. docto 001, clase 408, concepto 401, motivo 01, comprador 901150440, COP, liquida impuestos (SIESA los calcula), consecutivo automático, **estado 0 = en elaboración** (alguien la aprueba en SIESA).
+- Fijo en el conector: C.O. docto 001, clase 408, concepto 401, motivo 01, comprador 901150440, COP, liquida impuestos (SIESA los calcula), consecutivo automático y **estado**. Era 0 = en elaboración; el 2026-11-27 Johan pidió que entre **aprobada**: se cambia a 1 en la definición del 263231 (zona Documentos, como el 252844 de Traslados). No viaja en el JSON, así que el backend no lo puede asegurar: lo **lee** en la relectura (`Estado` de la consulta: 1 = aprobada, 0 = en elaboración) y lo guarda en `estadoSiesa`. Si una entrada nueva sale en elaboración, el conector no quedó cambiado.
 - Variables que mandamos: Documentos (`Id_tipo_docto` CEA, `Fecha_AAAAMMDD`, `TerceroNIT`, `Notas_doc` = proveedor, `sucursal` 001, `Documento_referencia` = factura, máx. 12) y Movimientos (`Bodega` PV009, `CO_movimiento` 009, `Unidad_negocio` 002, `Unidad_medida`, **`Camtidad`** — así, mal escrito, es el nombre del conector —, `Valor_bruto` = recibido × costo sin impuestos, `ITEM`, `Nro_registro` 1, 2, 3…).
 - `CO_movimiento` lo volvió variable Johan (venía fijo en 001; fruver usa 009). Valores medidos en la réplica: 313 CEA de 42 proveedores en PV009, todas UN 002 / C.O. 009 / sucursal 001.
 
@@ -357,32 +358,67 @@ Como «Cierre y camiones» de la app de Tomás (`saveCierre`): un cierre por sed
 
 El plano a SIESA sale de esta copia (§6.5).
 
-### 6.5 Plano de despacho a SIESA — en modo prueba (2026-11-24)
+### 6.5 Plano de despacho a SIESA — envío hecho, APAGADO (2026-11-27)
 
-Reemplaza el Excel «plano» de la app de Tomás (`Recibos.html`, `planoDespacho`). Lo genera **Auditoría**. **No se envía a SIESA**: se arma el JSON y se guarda en `estado.planosDespacho[bodega]` con `estado: "prueba"`.
+Reemplaza el Excel «plano» de la app de Tomás (`Recibos.html`, `planoDespacho`). Lo genera y lo envía **Auditoría**. Generarlo **no envía nada**: arma el JSON y lo guarda en `estado.planosDespacho[bodega]` con `estado: "prueba"`. Enviarlo es otro paso, por sede y con confirmación.
 
-**Formato: conector 252844 `TRANSFERENCIA_TRANSITO_DEV_REQUISICIONES`**, el mismo de Traslados (`backend-traslado/src/services/siesaRequisicion.service.js`). El Excel de Tomás era transferencia DIRECTA (un documento); SIESA hoy usa el modelo EN TRÁNSITO, dos documentos encadenados por sede:
+**Formato: TRANSFERENCIA DIRECTA, CTI clase 67, un documento por sede (PV009 → bodega de la sede).** Así entra HOY: medido el 2026-11-27 con la consulta `merkahorro_fruver_docs_co009` (docs/CONSULTA_DESPACHO_CONNEKTA.md), 226 CTI 67 del C.O. 009 en 30 días, aprobados, uno por sede y por día, y cero CTS/CTE. Johan eligió mandarlo igual (2026-11-27), no en tránsito como Traslados, para que Contabilidad vea lo mismo de siempre. Hasta el 2026-11-27 el plano se armaba en tránsito (conector 252844, CTS 65 + CTE 66): esos planos guardados salen «Genere el plano de nuevo» y no se pueden enviar.
 
-| Documento | Tipo / clase | C.O. | Bodega del movimiento | Motivo |
-|---|---|---|---|---|
-| Salida | CTS / 65 | 009 | PV009 → tránsito | 02 |
-| Entrada | CTE / 66 | el de la sede (PV001→001, 00301→003, …) | tránsito → sede | 01 |
+**Conector 249486 `DEV_REQUISICIONES`**: el de transferencia directa que usaba Traslados hasta el 2026-08-18 (backend-traslado, antes del commit b6fa863). Campos exactos como los mandaba Traslados: `Documentos` lleva `"NRO DOCTO"` (con espacio) y `Movimientos` lleva `NRO_DOCTO` (con guión bajo). No «corregirlos».
 
-La entrada referencia la salida (`CO_BASE` 009, `TIPO_DOCTO` CTS, `CONSECUTIVO`). Ese consecutivo lo asigna SIESA al recibir la salida, así que en modo prueba va vacío. Nota: «DESPACHO DE CEDI FRUVER 24 DE NOVIEMBRE 2026 - Sede» (como Tomás, con la sede). Fecha = la entrega.
+| Documento | Movimientos |
+|---|---|
+| `C.O_DESPACHO` 009, `NRO DOCTO` 0, fecha = la entrega, `NOTA_DOCUMENTO`, `BODEGA_SALIDA` PV009, `BODEGA_ENTRADA` = la sede | `C.O_OPERACION` 009, `NRO_REGISTRO_MOVIMIENTO`, `BODEGA_SALIDA` PV009, `C.O_MOVIMIENTO` 009, `UNIDAD_MEDIDA`, `CANTIDAD`, `CODIGO_ITEM` |
+
+**Definición del 249486, revisada con Johan el 2026-11-27.** Lo fijo no viaja en el JSON: el backend no lo puede elegir y solo **lee** el estado al releer (`estadoSiesa`: 1 = aprobada, 0 = en elaboración).
+
+| Zona | Fijo en el conector | Variables (= nuestras llaves, exactas) |
+|---|---|---|
+| Documentos (450) | compañía 001, consecutivo automático, **CTI**, clase **67**, estado **1**, sin impresión, concepto 607 | `C.O_DESPACHO`, `NRO DOCTO`, `FECHA_DOCUMENTO=8 (AAAAMMDD)`, `NOTA_DOCUMENTO`, `BODEGA_SALIDA`, `BODEGA_ENTRADA` |
+| Movimientos (470 v05) | compañía 001, CTI, concepto 607, **motivo 03**, unidad de negocio 001, cantidad adicional 0 | `C.O_OPERACION`, `NRO_DOCTO`, `NRO_REGISTRO_MOVIMIENTO`, `BODEGA_SALIDA`, `C.O_MOVIMIENTO`, `UNIDAD_MEDIDA`, `CANTIDAD`, `CODIGO_ITEM` |
+
+No van, y SIESA los exige **solo si**: la bodega maneja ubicaciones o lotes, la cuenta pide centro de costo, el ítem tiene unidad adicional o extensiones. ⚠️ **El motivo y la UN NO coinciden con los de hoy** (consulta `merkahorro_fruver_motivos_co009`, 2026-11-27, docs/CONSULTA_MOTIVOS_DESPACHO_CONNEKTA.md): el despacho del Excel va con **motivo 02 y UN 002**, y el 249486 fija 03 y 001. Antes de prender el envío hay que copiar el conector con 02 / 002. El concepto 607 coincide y ningún documento lleva centro de costo. Si alguno de estos falta, el primer envío lo rechaza con el campo y queda `fallido`, sin crear nada.
+
+**La nota lleva una marca propia:** «DESPACHO DE CEDI FRUVER 24 DE NOVIEMBRE 2026 - Copacabana [FV 20261124 PV001]». Hace falta porque la nota de hoy no dice la sede y la consulta no trae la bodega: con la marca, el envío encuentra lo que ya mandó el sistema. Va al final y nunca se recorta (la nota tiene tope de 255).
 
 | Regla | Dónde |
 |---|---|
 | Sale de la copia del cierre de camión (`estado.camiones[bodega].detalle`), no del despacho vivo. | `src/operaciones/planoDespacho.js` |
 | Solo sedes con camión cerrado. Si algún camión cerrado quedó desactualizado, no sale NINGUNA hasta actualizarlo (regla de Tomás). | `aplicarPlanoDespacho` |
-| Un movimiento por (ítem, unidad); UND con decimales, ítem sin código SIESA o sede sin C.O. → error. Cantidad con hasta 4 decimales. | `src/siesa/despachoTransito.js` |
+| Un movimiento por (ítem, unidad); UND con decimales, ítem sin código SIESA o sede que no recibe fruver (`CO_POR_BODEGA`) → error. Cantidad con hasta 4 decimales. | `src/siesa/despachoDirecto.js` |
 | Si el camión se vuelve a cerrar, el plano queda «desactualizado» y se genera de nuevo; el historial guarda qué cambió. | `resumenPlanos` |
-| No es una acción física: se puede generar con el día cerrado. | `cierreDia.js` (`ACCIONES_FISICAS`) |
+| **Ya enviado, no se regenera.** Si el despacho cambia después, queda `siesa_desactualizado` y la diferencia se corrige en SIESA: otro documento duplicaría la sede. | `resumenPlanos`, `prepararEnvioDespacho` |
+| No es una acción física: se puede generar y enviar con el día cerrado. | `cierreDia.js` (`ACCIONES_FISICAS`) |
+| `plano.detalle` es la lista de productos del camión (la usan el Excel y la comparación). El mensaje del envío va en `plano.mensajeSiesa`, nunca encima. | `cerrarEnvioDespacho` |
 
-Acción `plano_despacho` `{ bodegas?: [...] }` (sin `bodegas` = todas las listas), solo `auditoria`. El GET de Despacho y Auditoría trae `planos`. Front: panel «Plano de despacho a SIESA» en Auditoría (`auditoria/PlanoDespacho.jsx`, prefijo `fpd-`), con la tabla de movimientos y «Descargar JSON».
+**El envío** (`despacho_siesa_enviar { bodega, forzar? }`, solo `auditoria`; `src/siesa/despachoEnvio.js`) sigue el mismo patrón que la entrada (§6.1):
+
+1. Guarda «enviando» con la versión de la pantalla. Si otra persona guardó antes o ya hay un envío en curso, choca ahí y no se manda nada. Un «enviando» de más de 10 minutos se puede reintentar.
+2. Pregunta a SIESA (consulta `merkahorro_fruver_docs_co009`):
+   - ¿Ya está **nuestro** documento (por la marca)? Se **adopta** (`externa`) y no se manda otro.
+   - ¿Hay despachos del fruver de ese día subidos **por fuera** (el Excel de Viviana: nota con DESPACHO y FRUVER, sin marca)? SIESA no dice a qué sede fueron, así que **frena** y los muestra (`porFuera`). Auditoría decide: «Enviar de todas formas» (`forzar: true`).
+   - Si no se puede preguntar, no se manda.
+3. Un solo POST, sin reintento interno.
+4. Relee: si SIESA aceptó pero no aparece, queda `incierto`, no `enviado`.
+5. Guarda el resultado sobre la versión más nueva, con reintentos.
+
+Estados del envío en el plano: `prueba` (sin enviar), `enviando`, `enviado`, `fallido`, `incierto`. La pantalla no usa verde (verde = cobrado): azul para enviado, ámbar para incierto o en elaboración, rojo para fallido.
+
+| Variable | Qué hace |
+|---|---|
+| `FRUVER_DESPACHO_SIESA=1` | Autoriza el envío real. **El día que se prenda, Viviana deja de subir el Excel del despacho.** |
+| `FRUVER_SIESA_SANDBOX=1` | Corta justo antes del POST (docto `SANDBOX-CTI-<bodega>`). Se ignora con `NODE_ENV=production`. |
+| `FRUVER_CONSULTA_DESPACHOS` | Nombre de la consulta (por defecto `merkahorro_fruver_docs_co009`). |
+
+El GET de Auditoría trae `envioDespacho`: `"apagado"`, `"sandbox"` o `"activo"`. Front: panel «Plano de despacho a SIESA» en Auditoría (`auditoria/PlanoDespacho.jsx`, prefijo `fpd-`), con la tabla de movimientos, «Descargar JSON» y, por sede, «Enviar a SIESA» con confirmación.
 
 **Confirmado por Contabilidad (2026-11-27):** la salida del PV009 va con C.O. 009 (así lo hace Tomás), y Machado (01201) sí recibe fruver del CEDI (ya está en `src/sedes.js`, sin lista de precios).
 
-**Para encender el envío real:** el patrón de Traslados: POST de la salida, leer el consecutivo que asignó SIESA, POST de la entrada con ese consecutivo; anti-duplicado (buscar la CTS por la nota/fecha/bodega antes de mandar), relectura y estado `incierto`. Ojo: en Traslados las CTE a veces las crea OTRO proceso (ver memoria `traslados-siesa-entrada-ya-existe`).
+**Para prender el envío real, en orden:**
+1. Revisar en Connekta que la definición del 249486 tenga fijos CTI / 67 / estado 1.
+2. Probar en local con `FRUVER_SIESA_SANDBOX=1`.
+3. Acordar con Viviana desde qué día deja de subir el Excel del despacho.
+4. Poner `FRUVER_DESPACHO_SIESA=1` en Vercel y hacer el primer envío con Viviana mirando en SIESA: que quede CTI 67, aprobado y con la marca en la nota.
 
 ### 6.6 Recibo en tienda (a ciegas) — hecho 2026-11-24
 
@@ -411,7 +447,7 @@ Como `Novedades.html` de la app de Tomás (sede + panel del administrador). La s
 | Tipo | Qué reporta la sede | Plano que descarga Auditoría |
 |---|---|---|
 | Avería | Producto, cantidad, motivo (6 fijos) y observación. Entre los transformados, solo el paquete $2500 (`181101`) y la pulpa (`17481`). | `PLANO_SALIDA_TIENDAS_AVERIAS_FRUVER_AAAAMMDD.xlsx`: hoja Documentos (C.O., `FECHA_DOCUMENTO`, nota «AVERIAS FRUVER …») y Movimientos (C.O., bodega, U.M., cantidad, ítem). |
-| Transformación | Lo que salió y en qué se convirtió. Solo las conversiones de `CONV` de Tomás (`src/novedades/conversiones.js`, 119 orígenes). | `PLANO_TRANSFORMACION_FRUVER_MK_AAAAMMDD.xlsx`: `CSA` 602 motivo 10 (salida, costo 0) y `CEI` 601 motivo `06` (entrada con costo), U.N. `002`. |
+| Transformación | Lo que salió y en qué se convirtió. Solo las conversiones de `CONV` de Tomás (`src/novedades/conversiones.js`, 119 orígenes; coinciden con «Productos que se transforman.xlsx», 2026-11-27). Los orígenes que no se venden (las OFERTA para paqueteo y ACELGA, 26) no están en el catálogo de ventas: se traen del maestro de SIESA (`consultarItemsMaestro`). Antes del 2026-11-27 no se podían transformar. | `PLANO_TRANSFORMACION_FRUVER_MK_AAAAMMDD.xlsx`: `CSA` 602 motivo 10 (salida, costo 0) y `CEI` 601 motivo `06` (entrada con costo), U.N. `002`. |
 
 - **Guardado:** una fila por reporte en `fruver_novedades` (no en el jsonb de la operación), con id que pone el cliente: reintentar no duplica (`SOLICITUD_REUTILIZADA` si el id ya se usó con otros datos). Quitar = anular (`anulada_en`), no se borra.
 - **Cierre por tipo y día** (`fruver_novedades_cierre`): generar el plano cierra ese tipo para las sedes (`NOVEDADES_CERRADAS`, 409). Auditoría puede reabrir. Registrar y cerrar toman el mismo `pg_advisory_xact_lock`: un reporte no se cuela entre el cierre y la lectura del plano. «Descargar de nuevo» no vuelve a cerrar.

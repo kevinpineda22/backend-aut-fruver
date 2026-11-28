@@ -1,6 +1,6 @@
 import { ErrorPublico, fechaValida } from "../http.js";
 import { sumarDias } from "../pedidos/reglas.js";
-import { CO_POR_BODEGA } from "../siesa/despachoTransito.js";
+import { CO_POR_BODEGA } from "../siesa/despachoDirecto.js";
 import { CONVERSIONES, TRANSFORMADOS, TRANSFORMADOS_AVERIA, destinoDe } from "./conversiones.js";
 
 /* Averías y transformaciones de las sedes (como Novedades.html de la app de
@@ -39,10 +39,25 @@ const cantidad = (v, producto) => {
   return v;
 };
 
-/** Productos que se pueden reportar: el fruver del catálogo + los transformados que admiten avería. */
-export function productosReportables(catalogo) {
+/** Orígenes de transformación que no están en el catálogo (se buscan en el maestro de SIESA). */
+export const origenesSinCatalogo = (mapa) => Object.keys(CONVERSIONES).filter((o) => !mapa.has(o));
+
+/**
+ * Productos que se pueden reportar: el fruver del catálogo + los transformados que admiten avería + los
+ * orígenes de transformación que no se venden (`delMaestro`).
+ *
+ * El catálogo es lo que se VENDIÓ en las últimas semanas. Las OFERTA para paqueteo no se venden: existen
+ * para volverse paquetes. Sin `delMaestro`, 26 de los 119 orígenes no se podían transformar (revisado
+ * contra «Productos que se transforman.xlsx», 2026-11-27).
+ */
+export function productosReportables(catalogo, delMaestro = []) {
   const mapa = new Map((catalogo || []).map((p) => [String(p.item), { item: String(p.item), descripcion: p.descripcion, um: String(p.um || "").toUpperCase() || null }]));
   for (const t of TRANSFORMADOS) if (!mapa.has(t.item)) mapa.set(t.item, { ...t, transformado: true });
+  for (const p of delMaestro || []) {
+    const item = String(p.item);
+    if (!CONVERSIONES[item] || mapa.has(item)) continue;
+    mapa.set(item, { item, descripcion: p.descripcion || item, um: String(p.um || "").toUpperCase() || null });
+  }
   return mapa;
 }
 

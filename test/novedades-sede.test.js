@@ -70,8 +70,24 @@ test("planos con el formato de los archivos de Inventarios", () => {
   assert.deepEqual(planoTransformaciones("2026-11-24", [{ bodega: "PV001", datos: transf().datos }], {}, {}).sinCosto, ["187330"]);
 });
 
+// Las OFERTA para paqueteo no se venden: no están en el catálogo, salen del maestro de SIESA.
+const OFERTA = { item: "188435", descripcion: "PAPA CRIOLLA OFERTA", um: "KL" };
+
+test("orígenes de transformación que no se venden (OFERTA para paqueteo) se pueden reportar", () => {
+  assert.equal(productos.has(OFERTA.item), false);
+  const conMaestro = productosReportables(catalogo, [OFERTA, { item: "777", descripcion: "NO SE TRANSFORMA", um: "KL" }]);
+  assert.deepEqual(conMaestro.get(OFERTA.item), OFERTA);
+  assert.equal(conMaestro.has("777"), false); // del maestro solo entran orígenes de CONVERSIONES
+  const r = leerReporte({ id: id(9), bodega: "PV001", tipo: "transformacion", salida: { item: OFERTA.item, cantidad: 5 },
+    entradas: [{ item: "181101", cantidad: 10 }] }, conMaestro);
+  assert.equal(r.datos.salidas[0].descripcion, "PAPA CRIOLLA OFERTA");
+  assert.throws(() => leerReporte({ id: id(9), bodega: "PV001", tipo: "transformacion", salida: { item: OFERTA.item, cantidad: 5 },
+    entradas: [{ item: "181101", cantidad: 10 }] }, productos), /válido/);
+});
+
 function servidor({ filas = [], cierres = [] } = {}) {
   const llamadas = [];
+  const pedidosAlMaestro = [];
   const supabase = {
     select: async (tabla) => (tabla === "fruver_novedades" ? filas : tabla === "fruver_novedades_cierre" ? cierres
       : tabla === "fruver_operaciones" ? [{ fecha_entrega: "2026-11-23", compras: [{ item: "4736", cantidad: 10, costo: 1750 }] }] : []),
@@ -80,8 +96,9 @@ function servidor({ filas = [], cierres = [] } = {}) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => { req.usuario = { email: "lider@test" }; next(); });
-  app.use("/n", rutasNovedades({ supabase, catalogo: async () => catalogo, reloj: () => new Date("2026-11-24T15:00:00Z") }));
-  return new Promise((resolve) => { const s = app.listen(0, () => resolve({ url: `http://127.0.0.1:${s.address().port}/n`, cerrar: () => s.close(), llamadas })); });
+  const maestro = async (items) => { pedidosAlMaestro.push(items); return [OFERTA].filter((p) => items.includes(p.item)); };
+  app.use("/n", rutasNovedades({ supabase, catalogo: async () => catalogo, maestro, reloj: () => new Date("2026-11-24T15:00:00Z") }));
+  return new Promise((resolve) => { const s = app.listen(0, () => resolve({ url: `http://127.0.0.1:${s.address().port}/n`, cerrar: () => s.close(), llamadas, pedidosAlMaestro })); });
 }
 const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
   .then(async (r) => ({ status: r.status, body: await r.json() }));
@@ -97,6 +114,19 @@ test("ruta sede: registra con el usuario de la sesión y la fecha del reporte; v
     assert.equal(mala.status, 400);
     await post(`${s.url}/sede`, { id: id(1), fecha: "2026-11-24", bodega: "PV001", tipo: "anular" });
     assert.equal(s.llamadas[1].nombre, "fruver_novedad_anular");
+  } finally { s.cerrar(); }
+});
+
+test("ruta sede: la OFERTA sale en la lista y se transforma; el maestro se consulta una vez", async () => {
+  const s = await servidor();
+  try {
+    const lista = (await fetch(`${s.url}/sede/productos`).then((r) => r.json())).data.productos;
+    assert.ok(lista.some((p) => p.item === OFERTA.item && p.um === "KL"));
+    const r = await post(`${s.url}/sede`, { id: id(3), fecha: "2026-11-24", bodega: "PV001", tipo: "transformacion",
+      salida: { item: OFERTA.item, cantidad: 5 }, entradas: [{ item: "181101", cantidad: 10 }] });
+    assert.equal(r.status, 201);
+    assert.equal(s.pedidosAlMaestro.length, 1);
+    assert.ok(s.pedidosAlMaestro[0].includes(OFERTA.item) && !s.pedidosAlMaestro[0].includes("4736")); // lo vendido no se pide
   } finally { s.cerrar(); }
 });
 

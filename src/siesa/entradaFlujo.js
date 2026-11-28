@@ -17,7 +17,7 @@
 import { randomUUID } from "node:crypto";
 import { ErrorPublico } from "../http.js";
 import { cerrarEnvioEntrada, prepararEnvioEntrada } from "../operaciones/reglas.js";
-import { documentoCea } from "./entradaEnvio.js";
+import { documentoCea, estadoSiesa } from "./entradaEnvio.js";
 
 const tabla = "fruver_operaciones";
 /** Lo que contestó SIESA, para el Seguimiento. Va en el EVENTO, no en el estado: el estado se reescribe en cada guardado. */
@@ -49,7 +49,7 @@ export function crearFlujoEntrada({ supabase, envio, ahora = () => new Date(), u
     }
     if (existentes.length) {
       if (existentes.length > 1) console.warn(`[entrada] SIESA tiene ${existentes.length} CEA de ${nit} con la factura ${factura}: duplicado en el ERP, revisar.`);
-      return { estado: "enviado", externa: true, docto: nombreDocto(existentes[0].numero),
+      return { estado: "enviado", externa: true, docto: nombreDocto(existentes[0].numero), estadoSiesa: estadoSiesa(existentes[0]),
         siesa: { paso: "verificar", resultado: "ya_existia", detalle: `${existentes.length} CEA con esa factura: ${existentes.map((e) => e.numero).join(", ")}` } };
     }
     const r = await envio.enviar(entrada.payload, { id: entrada.id });
@@ -59,7 +59,9 @@ export function crearFlujoEntrada({ supabase, envio, ahora = () => new Date(), u
     if (r.sandbox) return { estado: "enviado", sandbox: true, docto: r.docto, siesa };
     try {
       const vistas = await envio.buscar({ nit, factura });
-      if (vistas.length) return { estado: "enviado", docto: nombreDocto(vistas[0].numero), siesa: { ...siesa, relectura: "encontrada" } };
+      // El estado (aprobada / en elaboración) lo fija el conector: se lee para que la pantalla diga la verdad.
+      if (vistas.length) return { estado: "enviado", docto: nombreDocto(vistas[0].numero), estadoSiesa: estadoSiesa(vistas[0]),
+        siesa: { ...siesa, relectura: "encontrada" } };
     } catch (error) {
       return { estado: "incierto", docto: nombreDocto(r.docto), detalle: `SIESA aceptó el envío, pero no se pudo releer: ${error.message}`, siesa: { ...siesa, relectura: "fallo" } };
     }

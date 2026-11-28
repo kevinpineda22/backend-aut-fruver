@@ -58,6 +58,17 @@ test("enviado solo si la relectura lo ve; guarda dos veces (enviando y resultado
   assert.equal(db.guardados[0].p_estado.entradasSiesa[0].estado, "enviando");
 });
 
+test("lee de SIESA si la entrada quedó aprobada o en elaboración (el estado lo fija el conector)", async () => {
+  const aprobada = (await correr(envioFalso({ despues: [{ numero: "360200", estado: "1" }] }))).entrada;
+  assert.equal(aprobada.estadoSiesa, "aprobada");
+  const borrador = await correr(envioFalso({ despues: [{ numero: "360200", estado: "0" }] }));
+  assert.equal(borrador.entrada.estadoSiesa, "elaboracion");
+  assert.match(borrador.db.guardados.at(-1).p_evento.motivo, /elaboración: falta aprobarla/);
+  const adoptada = (await correr(envioFalso({ existentes: [{ numero: "359999", estado: "1" }] }))).entrada;
+  assert.deepEqual([adoptada.externa, adoptada.estadoSiesa], [true, "aprobada"]);
+  assert.equal((await correr(envioFalso({ despues: [{ numero: "360200" }] }))).entrada.estadoSiesa, undefined);
+});
+
 test("si ya existe en SIESA se adopta y NO se manda", async () => {
   const envio = envioFalso({ existentes: [{ numero: "359999" }] });
   const { entrada } = await correr(envio);

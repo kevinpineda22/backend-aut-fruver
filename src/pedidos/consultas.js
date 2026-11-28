@@ -150,6 +150,18 @@ export async function consultarCompras(pool, { desde, hasta, items }) {
   return rows;
 }
 
+/** Descripción y unidad de unos ítems del maestro, se vendan o no (las OFERTA para paqueteo no se venden). */
+export async function consultarItemsMaestro(pool, items) {
+  if (!items.length) return [];
+  const { rows } = await pool.query(
+    `SELECT ltrim(regexp_replace(referencia, '[^0-9]', '', 'g'), '0') AS item, trim(descripcion) AS descripcion,
+            trim(idunimedidainv) AS um
+       FROM ${S}.dimitems WHERE ltrim(regexp_replace(referencia, '[^0-9]', '', 'g'), '0') = ANY($1)`,
+    [items],
+  );
+  return rows;
+}
+
 /** Unidad de medida de inventario de cada producto de fruver. */
 export async function consultarMaestro(pool) {
   const { rows } = await pool.query(
