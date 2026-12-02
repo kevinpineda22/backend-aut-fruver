@@ -8,20 +8,20 @@
    Johan eligió mandarlo igual (2026-11-27), no en tránsito (CTS/CTE) como
    Traslados: así Contabilidad ve lo mismo de siempre.
 
-   Conector 249486 DEV_REQUISICIONES: el de transferencia directa que usaba
-   Traslados hasta el 2026-08-18 (backend-traslado, commit anterior a b6fa863).
-   Nombres de campo EXACTOS como los mandaba Traslados: `Documentos` usa
-   "NRO DOCTO" (con espacio) y `Movimientos` "NRO_DOCTO" (con guión bajo); si se
-   «corrigen», SIESA los rechaza.
-   Fijo en el conector (no viaja): compañía, tipo de documento, clase, estado,
-   consecutivo automático. ⚠️ Revisar en su definición que sean CTI / 67 /
-   estado 1 antes de prender el envío: el JSON no puede elegirlos.
+   Conector 264092 DEV_FRUVER_TRANSFERENCIAS (María José, 2026-12): copia
+   propia del fruver del 249486 DEV_REQUISICIONES (el de transferencia directa
+   que usaba Traslados hasta el 2026-08-18), con el motivo 02 y la UN 002 con los
+   que entra hoy el despacho. El 249486 fija motivo 03 / UN 001: no usarlo.
+   Nombres de campo EXACTOS: `Documentos` usa "NRO DOCTO" (con espacio) y
+   `Movimientos` "NRO_DOCTO" (con guión bajo); si se «corrigen», SIESA los rechaza.
+   Fijo en el conector (no viaja): compañía, CTI, clase 67, estado 1, consecutivo
+   automático, concepto 607, motivo 02, UN 002. El JSON no puede elegirlos.
 
    La nota lleva la sede y una MARCA propia («[FV 20261124 PV001]»): la de hoy
    no dice la sede, y la consulta no trae la bodega. Con la marca, el envío
    encuentra lo que ya mandó el sistema y no lo manda dos veces. */
 
-export const CONECTOR_DESPACHO = Object.freeze({ id: "249486", nombre: "DEV_REQUISICIONES" });
+export const CONECTOR_DESPACHO = Object.freeze({ id: "264092", nombre: "DEV_FRUVER_TRANSFERENCIAS" });
 export const DESPACHO_FRUVER = Object.freeze({ bodegaSalida: "PV009", co: "009", tipo: "CTI", clase: "67" });
 
 /** Sedes que reciben fruver del CEDI (copia de CENTROS_OPERACION de backend-traslado). */

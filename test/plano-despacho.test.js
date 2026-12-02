@@ -7,7 +7,7 @@ import { leerAccion } from "../src/operaciones/reglas.js";
 import { seccionesDeAccion } from "../src/operaciones/rutas.js";
 import { armarDespachoDirecto, consolidar, marcaDespacho, notaDespacho } from "../src/siesa/despachoDirecto.js";
 
-/* Plano de despacho a SIESA transferencia directa CTI 67 (conector 249486), como entra hoy. */
+/* Plano de despacho a SIESA transferencia directa CTI 67 (conector 264092), como entra hoy. */
 
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const estado = () => ({
@@ -23,7 +23,7 @@ const cerrar = (e, bodega) => aplicarCierreCamion(e, leerAccion({ solicitud: id(
 const plano = (extra = {}) => leerAccion({ solicitud: id(60), version: 1, tipo: "plano_despacho", ...extra });
 const opciones = { entrega: "2026-11-24", usuario: "viviana@test", ahora: new Date("2026-11-24T12:00:00Z") };
 
-test("arma UNA transferencia directa PV009 → sede, con los campos del conector 249486 y la marca en la nota", () => {
+test("arma UNA transferencia directa PV009 → sede, con los campos del conector 264092 y la marca en la nota", () => {
   const p = armarDespachoDirecto({ bodega: "PV001", sede: "Copacabana", fecha: "2026-11-24",
     lineas: [{ item: "181192", um: "KL", cantidad: 50.25 }, { item: "181192", um: "kl", cantidad: 10 }, { item: "5058", um: "UND", cantidad: 20 }] });
   assert.deepEqual(p.Documentos, [{ "C.O_DESPACHO": "009", "NRO DOCTO": 0, "FECHA_DOCUMENTO=8 (AAAAMMDD)": "20261124",
@@ -62,7 +62,7 @@ test("sale de la COPIA del camión: sin camión no hay plano; genera solo las se
   assert.throws(() => aplicarPlanoDespacho(e1, plano({ bodegas: ["00401"] }), opciones), /Llano no tiene el camión cerrado/);
   const { estado: e2, evento } = aplicarPlanoDespacho(e1, plano(), opciones);
   const p = e2.planosDespacho.PV001;
-  assert.deepEqual([p.estado, p.conector, p.versionCamion, p.generadoPor, p.sede, p.historial[0].cambios], ["prueba", "249486", 1, "viviana@test", "Copacabana", null]);
+  assert.deepEqual([p.estado, p.conector, p.versionCamion, p.generadoPor, p.sede, p.historial[0].cambios], ["prueba", "264092", 1, "viviana@test", "Copacabana", null]);
   assert.equal(p.payload.Movimientos[0].CANTIDAD, "60.25");
   assert.equal(e2.planosDespacho["00401"], undefined);
   assert.match(evento.motivo, /todavía no se envió a SIESA.*Copacabana \(2 productos\)/);

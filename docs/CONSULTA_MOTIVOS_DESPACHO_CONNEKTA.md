@@ -37,5 +37,5 @@ Connekta exige tres cosas de forma: sin `;`, sin `ORDER BY` y sin comentarios. P
 - **El despacho de hoy va con motivo 02 y UN 002** (130 de 152 documentos). El 249486 fija **motivo 03 y UN 001**: tal cual, los despachos entrarían distintos. **No se prende así.**
 - El concepto 607 coincide, y ningún documento lleva centro de costo.
 - Los 22 documentos con motivo 03 tienen cada renglón dos veces: una con UN 001 y otra con UN 002. Motivo 03 con UN 001 es justo lo que fija el 249486, así que alguien podría seguir usándolo (o el 252318). La consulta no dice qué conector creó cada documento.
-- **Decisión pendiente:** copiar el 249486 en un conector propio del fruver con motivo 02 y UN 002, sin editar el original porque otro proceso podría estar usándolo. Después, cambiar `CONECTOR_DESPACHO` en `src/siesa/despachoDirecto.js`.
+- **Resuelto (2026-12-02):** María José creó el conector propio **264092 `DEV_FRUVER_TRANSFERENCIAS`**, con motivo 02 y UN 002, sin tocar el 249486. `CONECTOR_DESPACHO` en `src/siesa/despachoDirecto.js` ya apunta ahí.
 

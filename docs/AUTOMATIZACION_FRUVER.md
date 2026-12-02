@@ -238,7 +238,7 @@ Tablas en el Supabase de la intranet (`sql/002_pedidos_enviados.sql`):
 | Correr `sql/005_fotos_sugerido.sql` y poner `CRON_SECRET` en Vercel | Sin las dos, la foto diaria del sugerido no se guarda. Cada día sin foto es un dato perdido para siempre. |
 | Sección "Sugerido contra comprado" | Con unas semanas de fotos: lo que recomendó el sistema contra la compra real de SIESA y la venta real, por producto. |
 | **Entrada de almacén: prender el envío** | El código está (§6.1), apagado. Falta: registrar la consulta `merkahorro_fruver_entradas` en Connekta (docs/CONSULTA_ENTRADAS_CONNEKTA.md), probar en sandbox, la orden a Contabilidad (2026-11-27: «están esperando nuestra orden» para dejar de digitar la CEA) y recién ahí `FRUVER_ENTRADA_SIESA=1`. |
-| **Despacho a SIESA: prender el envío** | El código está (§6.5), apagado. El 249486 tiene CTI / 67 / estado 1, pero **motivo 03 y UN 001**, y hoy el despacho va con **02 / 002**. Falta: copiarlo en un conector propio con 02 / 002 y cambiar `CONECTOR_DESPACHO`, probar en sandbox, acordar con Viviana el día en que deja el Excel del despacho y recién ahí `FRUVER_DESPACHO_SIESA=1`. |
+| **Despacho a SIESA: prender el envío** | El código está (§6.5), apagado. Conector propio 264092 (CTI / 67 / estado 1 / motivo 02 / UN 002) ya está en `CONECTOR_DESPACHO`. Falta: acordar con Viviana el día en que deja el Excel del despacho y recién ahí `FRUVER_DESPACHO_SIESA=1`. |
 | Correr `sql/006_proveedores_siesa.sql` antes del deploy | Sin ella, la ficha abre con aviso pero no guarda dirección ni local, y no hay copia de SIESA de respaldo. |
 | Teléfono y dirección desde SIESA | La consulta de Connekta no los trae. Si Johan le agrega columnas (`telefono`, `direccion`, `contacto`, `correo`), la ficha ya los muestra. |
 | Proveedor en el front del recibo a ciegas | El backend ya lo acepta (§4). Sin él, un producto comprado a dos proveedores y recibido a ciegas no se puede medir en Cumplimiento. |
@@ -364,20 +364,20 @@ Reemplaza el Excel «plano» de la app de Tomás (`Recibos.html`, `planoDespacho
 
 **Formato: TRANSFERENCIA DIRECTA, CTI clase 67, un documento por sede (PV009 → bodega de la sede).** Así entra HOY: medido el 2026-11-27 con la consulta `merkahorro_fruver_docs_co009` (docs/CONSULTA_DESPACHO_CONNEKTA.md), 226 CTI 67 del C.O. 009 en 30 días, aprobados, uno por sede y por día, y cero CTS/CTE. Johan eligió mandarlo igual (2026-11-27), no en tránsito como Traslados, para que Contabilidad vea lo mismo de siempre. Hasta el 2026-11-27 el plano se armaba en tránsito (conector 252844, CTS 65 + CTE 66): esos planos guardados salen «Genere el plano de nuevo» y no se pueden enviar.
 
-**Conector 249486 `DEV_REQUISICIONES`**: el de transferencia directa que usaba Traslados hasta el 2026-08-18 (backend-traslado, antes del commit b6fa863). Campos exactos como los mandaba Traslados: `Documentos` lleva `"NRO DOCTO"` (con espacio) y `Movimientos` lleva `NRO_DOCTO` (con guión bajo). No «corregirlos».
+**Conector 264092 `DEV_FRUVER_TRANSFERENCIAS`** (lo creó María José, 2026-12): copia propia del fruver del 249486 `DEV_REQUISICIONES` (el de transferencia directa que usaba Traslados hasta el 2026-08-18), con el motivo y la UN del despacho de hoy. El 249486 fija motivo 03 / UN 001: no usarlo, y no editarlo (otro proceso podría usarlo). Campos exactos como los mandaba Traslados: `Documentos` lleva `"NRO DOCTO"` (con espacio) y `Movimientos` lleva `NRO_DOCTO` (con guión bajo). No «corregirlos».
 
 | Documento | Movimientos |
 |---|---|
 | `C.O_DESPACHO` 009, `NRO DOCTO` 0, fecha = la entrega, `NOTA_DOCUMENTO`, `BODEGA_SALIDA` PV009, `BODEGA_ENTRADA` = la sede | `C.O_OPERACION` 009, `NRO_REGISTRO_MOVIMIENTO`, `BODEGA_SALIDA` PV009, `C.O_MOVIMIENTO` 009, `UNIDAD_MEDIDA`, `CANTIDAD`, `CODIGO_ITEM` |
 
-**Definición del 249486, revisada con Johan el 2026-11-27.** Lo fijo no viaja en el JSON: el backend no lo puede elegir y solo **lee** el estado al releer (`estadoSiesa`: 1 = aprobada, 0 = en elaboración).
+**Definición del 264092, revisada con Johan el 2026-12-02.** Lo fijo no viaja en el JSON: el backend no lo puede elegir y solo **lee** el estado al releer (`estadoSiesa`: 1 = aprobada, 0 = en elaboración).
 
 | Zona | Fijo en el conector | Variables (= nuestras llaves, exactas) |
 |---|---|---|
 | Documentos (450) | compañía 001, consecutivo automático, **CTI**, clase **67**, estado **1**, sin impresión, concepto 607 | `C.O_DESPACHO`, `NRO DOCTO`, `FECHA_DOCUMENTO=8 (AAAAMMDD)`, `NOTA_DOCUMENTO`, `BODEGA_SALIDA`, `BODEGA_ENTRADA` |
-| Movimientos (470 v05) | compañía 001, CTI, concepto 607, **motivo 03**, unidad de negocio 001, cantidad adicional 0 | `C.O_OPERACION`, `NRO_DOCTO`, `NRO_REGISTRO_MOVIMIENTO`, `BODEGA_SALIDA`, `C.O_MOVIMIENTO`, `UNIDAD_MEDIDA`, `CANTIDAD`, `CODIGO_ITEM` |
+| Movimientos (470 v05) | compañía 001, CTI, concepto 607, **motivo 02**, unidad de negocio **002**, cantidad adicional 0 | `C.O_OPERACION`, `NRO_DOCTO`, `NRO_REGISTRO_MOVIMIENTO`, `BODEGA_SALIDA`, `C.O_MOVIMIENTO`, `UNIDAD_MEDIDA`, `CANTIDAD`, `CODIGO_ITEM` |
 
-No van, y SIESA los exige **solo si**: la bodega maneja ubicaciones o lotes, la cuenta pide centro de costo, el ítem tiene unidad adicional o extensiones. ⚠️ **El motivo y la UN NO coinciden con los de hoy** (consulta `merkahorro_fruver_motivos_co009`, 2026-11-27, docs/CONSULTA_MOTIVOS_DESPACHO_CONNEKTA.md): el despacho del Excel va con **motivo 02 y UN 002**, y el 249486 fija 03 y 001. Antes de prender el envío hay que copiar el conector con 02 / 002. El concepto 607 coincide y ningún documento lleva centro de costo. Si alguno de estos falta, el primer envío lo rechaza con el campo y queda `fallido`, sin crear nada.
+No van, y SIESA los exige **solo si**: la bodega maneja ubicaciones o lotes, la cuenta pide centro de costo, el ítem tiene unidad adicional o extensiones. El motivo 02 y la UN 002 son los del despacho del Excel (consulta `merkahorro_fruver_motivos_co009`, 2026-11-27, docs/CONSULTA_MOTIVOS_DESPACHO_CONNEKTA.md: 130 de 152 documentos). El concepto 607 coincide y ningún documento lleva centro de costo. Si alguno de estos falta, el primer envío lo rechaza con el campo y queda `fallido`, sin crear nada.
 
 **La nota lleva una marca propia:** «DESPACHO DE CEDI FRUVER 24 DE NOVIEMBRE 2026 - Copacabana [FV 20261124 PV001]». Hace falta porque la nota de hoy no dice la sede y la consulta no trae la bodega: con la marca, el envío encuentra lo que ya mandó el sistema. Va al final y nunca se recorta (la nota tiene tope de 255).
 
@@ -415,8 +415,8 @@ El GET de Auditoría trae `envioDespacho`: `"apagado"`, `"sandbox"` o `"activo"`
 **Confirmado por Contabilidad (2026-11-27):** la salida del PV009 va con C.O. 009 (así lo hace Tomás), y Machado (01201) sí recibe fruver del CEDI (ya está en `src/sedes.js`, sin lista de precios).
 
 **Para prender el envío real, en orden:**
-1. Revisar en Connekta que la definición del 249486 tenga fijos CTI / 67 / estado 1.
-2. Probar en local con `FRUVER_SIESA_SANDBOX=1`.
+1. ~~Conector propio con CTI / 67 / estado 1 / motivo 02 / UN 002~~: hecho, 264092 (2026-12-02).
+2. ~~Probar en local con `FRUVER_SIESA_SANDBOX=1`~~: hecho (2026-11-28).
 3. Acordar con Viviana desde qué día deja de subir el Excel del despacho.
 4. Poner `FRUVER_DESPACHO_SIESA=1` en Vercel y hacer el primer envío con Viviana mirando en SIESA: que quede CTI 67, aprobado y con la marca en la nota.
 

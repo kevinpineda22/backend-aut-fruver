@@ -93,7 +93,7 @@ const proveedoresSiesa = crearClienteProveedoresSiesa({ almacen: crearAlmacenPro
 // Entrada de almacén a SIESA (conector 263231): apagada sin FRUVER_ENTRADA_SIESA=1 o FRUVER_SIESA_SANDBOX=1.
 const envioEntrada = crearEnvioEntrada();
 const flujoEntrada = crearFlujoEntrada({ supabase, envio: envioEntrada });
-// Despacho a SIESA (CTI 67, conector 249486): apagado sin FRUVER_DESPACHO_SIESA=1 o FRUVER_SIESA_SANDBOX=1.
+// Despacho a SIESA (CTI 67, conector 264092): apagado sin FRUVER_DESPACHO_SIESA=1 o FRUVER_SIESA_SANDBOX=1.
 const flujoDespacho = crearFlujoDespacho({ supabase, envio: crearEnvioDespacho() });
 
 console.log(`[auth] FRUVER_AUTH=${modo}`);

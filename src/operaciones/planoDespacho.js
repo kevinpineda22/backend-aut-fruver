@@ -3,7 +3,7 @@ import { CONECTOR_DESPACHO, ErrorPlano, armarDespachoDirecto } from "../siesa/de
 import { diferenciasDetalle, resumenCamiones } from "./camiones.js";
 
 /* Plano de despacho a SIESA (como `planoDespacho` de la app de Tomás): una
-   TRANSFERENCIA DIRECTA (CTI clase 67, conector 249486) por sede, guardada en
+   TRANSFERENCIA DIRECTA (CTI clase 67, conector 264092) por sede, guardada en
    `estado.planosDespacho[bodega]`. Generarlo NO envía nada; enviarlo es otra
    acción (`despacho_siesa_enviar`, src/siesa/despachoEnvio.js).
 

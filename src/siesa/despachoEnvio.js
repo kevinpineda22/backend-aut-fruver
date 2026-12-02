@@ -1,5 +1,5 @@
 /* Envío del despacho del fruver a SIESA: transferencia directa CTI clase 67,
-   una por sede (conector 249486, src/siesa/despachoDirecto.js).
+   una por sede (conector 264092, src/siesa/despachoDirecto.js).
 
    Mismo patrón que la entrada de almacén (entradaEnvio.js / entradaFlujo.js):
 
