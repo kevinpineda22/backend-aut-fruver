@@ -221,7 +221,7 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
       ({ estado, evento } = aplicarDespachoProducto(actual.estado, accion));
     } else if (accion.tipo === "recibo_ciego") {
       if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
-      ({ estado, evento } = aplicarReciboCiego(actual.estado, accion.lineas, accion.nit));
+      ({ estado, evento } = aplicarReciboCiego(actual.estado, accion.lineas, accion.nit, new Date(), req.usuario.email));
     } else if (accion.tipo === "recibo_novedades") {
       if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
       ({ estado, evento } = aplicarNovedadesRecibo(actual.estado, accion, req.usuario.email));

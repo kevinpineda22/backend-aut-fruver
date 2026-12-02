@@ -72,7 +72,7 @@ test("sin conteo usa el inventario de SIESA del acopio, y tampoco pasa de ahí (
   const e = estado({ tipo: "siesa" });
   assert.equal(reporteDespacho(e)[0].disponible, 100, "30 de SIESA + 70 recibidos");
   assert.throws(() => despachar(e, 101, "Había más"), /Sin existencias de TOMATE: entre el inventario de SIESA del acopio y lo recibido hay 100 KL/);
-  assert.equal(despachar(e, 100, "Todo a Plaza").estado.despachos.length, 1);
+  assert.equal(despachar(e, 100, "Autorizado por Adolfo").estado.despachos.length, 1);
 });
 
 test("un inventario de SIESA negativo o sin dato cuenta como 0: nunca suma de más", () => {

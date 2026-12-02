@@ -16,19 +16,22 @@ const motivosCompra = new Set([
   // Reunión 2026-11-25. Gemelo: motivosCompra en el front (operacionesVista.js).
   "Negociación con el proveedor",
   "Comprar para guardar en el CEDI",
+  // Reunión 2026-12-02.
+  "Faltante del proveedor el día de la entrega",
 ]);
-const MENSAJE_MOTIVO_COMPRA = "Seleccione un motivo de compra de la lista: stock de seguridad, producto agotado, inventario fantasma, negociación o guardar en el CEDI.";
+const MENSAJE_MOTIVO_COMPRA = "Seleccione un motivo de compra de la lista: stock de seguridad, producto agotado, inventario fantasma, negociación, guardar en el CEDI o faltante del proveedor.";
 
-/* Motivos de una diferencia en el recibo. El recibo es a ciegas: el motivo se
-   pide en el resumen, cuando ya se ve la diferencia, nunca al capturar. */
-export const MOTIVOS_RECIBO = [
-  "Faltante del proveedor",
-  "Producto rechazado por calidad",
-  "Entrega parcial: el resto llega en otro recibo",
-  "Exceso enviado por el proveedor",
-  "Diferencia de peso o de empaque",
-  "Otro",
-];
+/* Motivos de una diferencia en el recibo, según hacia dónde va (reunión 2026-12-02).
+   Se eligen al digitar (el recibo muestra lo pedido) o después, en el resumen.
+   Gemelo: MOTIVOS_RECIBO_* en el front (operacionesVista.js). Los motivos viejos
+   («Otro», «Entrega parcial»…) siguen en las operaciones guardadas; solo no se aceptan nuevos. */
+export const MOTIVOS_RECIBO_FALTANTE = ["Producto rechazado por calidad", "Faltante del proveedor", "Diferencia de peso o de empaque"];
+export const MOTIVOS_RECIBO_EXCESO = ["Autorizado por Adolfo"];
+export const MOTIVOS_RECIBO = [...MOTIVOS_RECIBO_FALTANTE, ...MOTIVOS_RECIBO_EXCESO];
+
+/* Despacho (reunión 2026-12-02): el motivo solo se pide cuando una sede recibe MÁS
+   de lo que pidió, y es uno solo. Que falte no pide motivo. Gemelo en el front. */
+export const MOTIVO_EXCESO_DESPACHO = "Autorizado por Adolfo";
 
 export function leerEntrega(valor) {
   if (typeof valor !== "string" || !fechaValida(valor)
@@ -77,9 +80,7 @@ export function leerAccion(body) {
       if (typeof l?.item !== "string" || !l.item.trim() || l.item.length > 100) fallar("Seleccione el producto del motivo.");
       if (!MOTIVOS_RECIBO.includes(l.motivo)) fallar("Seleccione un motivo de la lista.");
       if (l.observacion != null && (typeof l.observacion !== "string" || l.observacion.length > 500)) fallar("La observación admite hasta 500 caracteres.");
-      const observacion = l.observacion?.trim() || "";
-      if (l.motivo === "Otro" && !observacion) fallar("Explique el motivo cuando elige «Otro».");
-      return { item: l.item.trim(), motivo: l.motivo, observacion };
+      return { item: l.item.trim(), motivo: l.motivo, observacion: l.observacion?.trim() || "" };
     });
     if (new Set(a.lineas.map((l) => l.item)).size !== a.lineas.length) fallar("Hay productos repetidos en los motivos.");
     return a;
@@ -139,7 +140,9 @@ export function leerAccion(body) {
     a.lineas = body.lineas.map((linea) => {
       const l = leerAccion({ ...linea, tipo: "recibo", version: a.version });
       if (!l.item) fallar("Seleccione el producto que está recibiendo.");
-      return { solicitud: l.solicitud, item: l.item, cantidad: l.cantidad };
+      // Motivo elegido al digitar (opcional): se guarda como novedad del recibo.
+      if (l.motivo && !MOTIVOS_RECIBO.includes(l.motivo)) fallar("Seleccione un motivo de la lista.");
+      return { solicitud: l.solicitud, item: l.item, cantidad: l.cantidad, ...(l.motivo && { motivo: l.motivo }) };
     });
     if (new Set(a.lineas.map((l) => l.item)).size !== a.lineas.length
       || new Set([a.solicitud, ...a.lineas.map((l) => l.solicitud)]).size !== a.lineas.length + 1) {
@@ -231,7 +234,27 @@ export function resumenRecibo(estado, lineas = [], nit = null) {
 }
 
 /** `ahora` se guarda en cada recibo (`en`) para mostrar a qué hora llegó cada parte. Los recibos viejos no lo tienen. */
-export function aplicarReciboCiego(estado, lineas, nit, ahora = new Date()) {
+/** El motivo va con el sentido de la diferencia: faltante o de más. Sin diferencia no hay nada que explicar (false). */
+function motivoConSentido(p, motivo) {
+  if (!diferente(p.recibido, p.comprado)) return false;
+  const faltan = p.diferencia < 0;
+  const lista = faltan ? MOTIVOS_RECIBO_FALTANTE : MOTIVOS_RECIBO_EXCESO;
+  if (!lista.includes(motivo)) {
+    fallar(`${p.descripcion}: ${faltan ? "llegó menos" : "llegó más"} de lo comprado. Elija uno de estos motivos: ${lista.join(", ")}.`);
+  }
+  return true;
+}
+
+/** Guarda (o reemplaza) el motivo de un (nit, item); devuelve el anterior si había. */
+function guardarNovedad(estado, fila) {
+  estado.novedadesRecibo ||= [];
+  const previa = estado.novedadesRecibo.findIndex((n) => n.nit === fila.nit && n.item === fila.item);
+  const antes = previa >= 0 ? estado.novedadesRecibo.splice(previa, 1)[0] : null;
+  estado.novedadesRecibo.push(fila);
+  return antes;
+}
+
+export function aplicarReciboCiego(estado, lineas, nit, ahora = new Date(), usuario = null) {
   const nuevo = structuredClone(estado);
   const proveedor = nuevo.compras.find((c) => c.nit === nit && c.cantidad > 0);
   if (!proveedor) fallar("Seleccione un proveedor con compras vigentes para esta entrega.");
@@ -244,9 +267,20 @@ export function aplicarReciboCiego(estado, lineas, nit, ahora = new Date()) {
     nuevo.recibos.push(recibo);
     recibos.push(recibo);
   }
+  // Motivos elegidos al digitar: se validan contra la diferencia que queda CON este recibo.
+  const resumen = resumenRecibo(nuevo, recibos, nit);
+  const novedades = [];
+  for (const l of lineas.filter((x) => x.motivo)) {
+    const p = resumen.find((r) => r.item === l.item);
+    if (!p || !motivoConSentido(p, l.motivo)) continue;
+    const fila = { id: l.solicitud, nit, proveedor: proveedor.proveedor, item: l.item, motivo: l.motivo, observacion: "", usuario };
+    guardarNovedad(nuevo, fila);
+    novedades.push(fila);
+  }
   return { estado: nuevo, evento: { antes: null, despues: recibos, alertas: alertasEstado(nuevo),
-    nit, proveedor: proveedor.proveedor, resumen: resumenRecibo(nuevo, recibos, nit),
-    motivo: `Recibo a ciegas del proveedor ${proveedor.proveedor} (NIT ${nit}).` } };
+    nit, proveedor: proveedor.proveedor, resumen, ...(novedades.length && { novedades }),
+    motivo: `Recibo a ciegas del proveedor ${proveedor.proveedor} (NIT ${nit}).`
+      + novedades.map((n) => `\n${n.item}: ${n.motivo}`).join("") } };
 }
 
 /** (nit, item) con recibos del proveedor y diferencia contra lo que se le compró. */
@@ -265,13 +299,17 @@ export function aplicarNovedadesRecibo(estado, accion, usuario) {
   if (!proveedor) fallar("El proveedor no tiene compras en esta entrega.");
   const antes = [];
   const despues = [];
+  const resumen = resumenRecibo(nuevo, [], accion.nit);
   for (const l of accion.lineas) {
     if (!nuevo.compras.some((c) => c.nit === accion.nit && c.item === l.item)) fallar("Al proveedor no se le compró uno de los productos.");
-    const previa = nuevo.novedadesRecibo.findIndex((n) => n.nit === accion.nit && n.item === l.item);
-    if (previa >= 0) antes.push(nuevo.novedadesRecibo.splice(previa, 1)[0]);
+    const p = resumen.find((r) => r.item === l.item);
+    if (!p || !motivoConSentido(p, l.motivo)) {
+      fallar(`${p?.descripcion || l.item} ya no tiene diferencia con lo comprado. Actualice la pantalla.`, 409);
+    }
     const fila = { id: accion.solicitud, nit: accion.nit, proveedor, item: l.item, motivo: l.motivo,
       observacion: l.observacion, usuario };
-    nuevo.novedadesRecibo.push(fila);
+    const previa = guardarNovedad(nuevo, fila);
+    if (previa) antes.push(previa);
     despues.push(fila);
   }
   return { estado: nuevo, evento: { antes: antes.length ? antes : null, despues, alertas: alertasEstado(nuevo),
@@ -511,6 +549,16 @@ export function reporteDespacho(estado, bodega = null, lineas = []) {
     }));
 }
 
+/* Despacho (reunión 2026-12-02): solo una sede que recibe MÁS de lo que pidió exige
+   motivo, y es «Autorizado por Adolfo». Que falte, o que el recibo difiera de la
+   compra, ya no pide motivo (el sin-existencias lo frena revisarExistencias). */
+function exigirMotivoExceso(alertas, accion, enEsteDespacho) {
+  const excesos = alertas.filter((a) => a.codigo === "DESPACHO_DIFERENTE" && a.diferencia > 0 && enEsteDespacho(a));
+  if (excesos.length && accion.motivo !== MOTIVO_EXCESO_DESPACHO) {
+    fallar(`Una sede recibe más de lo que pidió: elija el motivo «${MOTIVO_EXCESO_DESPACHO}» para continuar.`);
+  }
+}
+
 export function aplicarDespachos(estado, accion) {
   const nuevo = structuredClone(estado);
   if (!nuevo.base.sedes.some((s) => s.codigo === accion.bodega)) fallar("Seleccione una sede válida.");
@@ -525,10 +573,7 @@ export function aplicarDespachos(estado, accion) {
   }
   revisarExistencias(nuevo, filas.map((f) => f.item));
   const alertas = alertasEstado(nuevo);
-  const relevantes = alertas.filter((a) => filas.some((f) => f.item === a.item)
-    && (["DESPACHO_SIN_EXISTENCIAS", "DESPACHO_COMPRA_RECIBO_DIFERENTE"].includes(a.codigo)
-      || (a.codigo === "DESPACHO_DIFERENTE" && a.bodega === accion.bodega)));
-  if (relevantes.length && !accion.motivo) fallar("Hay diferencias entre pedido, compra, recibo o despacho. Ingrese un motivo para continuar.");
+  exigirMotivoExceso(alertas, accion, (a) => filas.some((f) => f.item === a.item) && a.bodega === accion.bodega);
   return { estado: nuevo, evento: { antes: null, despues: filas, alertas, motivo: accion.motivo || null,
     reporteDespacho: reporteDespacho(nuevo, accion.bodega, filas), siesaEstado: "pendiente_conector" } };
 }
@@ -565,10 +610,7 @@ export function aplicarDespachoProducto(estado, accion) {
   }
   revisarExistencias(nuevo, [producto.item]);
   const alertas = alertasEstado(nuevo);
-  const relevantes = alertas.filter((a) => a.item === producto.item
-    && (["DESPACHO_SIN_EXISTENCIAS", "DESPACHO_COMPRA_RECIBO_DIFERENTE"].includes(a.codigo)
-      || (a.codigo === "DESPACHO_DIFERENTE" && filas.some((f) => f.bodega === a.bodega))));
-  if (relevantes.length && !accion.motivo) fallar("Hay diferencias entre pedido, compra, recibo o despacho. Ingrese un motivo para continuar.");
+  exigirMotivoExceso(alertas, accion, (a) => a.item === producto.item && filas.some((f) => f.bodega === a.bodega));
   return { estado: nuevo, evento: { antes: null, despues: filas, alertas, motivo: accion.motivo || null,
     reporteDespacho: reporteDespacho(nuevo, null, filas).filter((p) => p.item === producto.item), siesaEstado: "pendiente_conector" } };
 }
@@ -692,10 +734,9 @@ export function aplicarAccion(estado, accion, proveedor = null, compraEnLote = f
     if (a.item !== item) return false;
     if (accion.tipo === "compra") return !compraEnLote && ["COMPRA_DIFERENTE", "REFERENCIA_SIN_INVENTARIO"].includes(a.codigo);
     if (accion.tipo === "recibo") return a.codigo === "RECIBO_DIFERENTE" && a.compraId === accion.compraId;
-    if (accion.tipo === "despacho") return ["DESPACHO_SIN_EXISTENCIAS", "DESPACHO_COMPRA_RECIBO_DIFERENTE"].includes(a.codigo)
-      || (a.codigo === "DESPACHO_DIFERENTE" && a.bodega === accion.bodega);
     return false;
   });
+  if (accion.tipo === "despacho") exigirMotivoExceso(alertas, accion, (a) => a.item === item && a.bodega === accion.bodega);
   if (relevantes.length && !accion.motivo) fallar("Hay diferencias de cantidades o inventario. Ingrese un motivo para continuar.");
   if (accion.tipo === "compra" && relevantes.length && !motivosCompra.has(accion.motivo)) {
     fallar(MENSAJE_MOTIVO_COMPRA);

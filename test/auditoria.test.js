@@ -27,13 +27,39 @@ const estado = () => ({
 const recibir = (e, nit, lineas) => aplicarReciboCiego(e, lineas.map(([item, cantidad], i) => ({ solicitud: id(200 + i), item, cantidad })), nit).estado;
 const novedades = (nit, lineas) => leerAccion({ solicitud: id(300), version: 1, tipo: "recibo_novedades", nit, lineas });
 
-test("motivos del recibo: solo de la lista, y «Otro» exige explicación", () => {
-  assert.ok(MOTIVOS_RECIBO.includes("Faltante del proveedor"));
-  assert.throws(() => novedades("900", [{ item: "10", motivo: "Porque sí" }]), /motivo de la lista/);
-  assert.throws(() => novedades("900", [{ item: "10", motivo: "Otro" }]), /Otro/);
-  assert.throws(() => novedades("900", [{ item: "10", motivo: "Faltante del proveedor" }, { item: "10", motivo: "Otro", observacion: "x" }]), /repetidos/);
-  assert.deepEqual(novedades(" 900 ", [{ item: "10", motivo: "Otro", observacion: "  llegó mojado " }]).lineas,
-    [{ item: "10", motivo: "Otro", observacion: "llegó mojado" }]);
+test("motivos del recibo: solo de la lista (2026-12-02: sin «Otro» ni «Entrega parcial»)", () => {
+  assert.deepEqual(MOTIVOS_RECIBO, ["Producto rechazado por calidad", "Faltante del proveedor", "Diferencia de peso o de empaque", "Autorizado por Adolfo"]);
+  for (const viejo of ["Porque sí", "Otro", "Entrega parcial: el resto llega en otro recibo", "Exceso enviado por el proveedor"]) {
+    assert.throws(() => novedades("900", [{ item: "10", motivo: viejo }]), /motivo de la lista/);
+  }
+  assert.throws(() => novedades("900", [{ item: "10", motivo: "Faltante del proveedor" }, { item: "10", motivo: "Autorizado por Adolfo" }]), /repetidos/);
+  assert.deepEqual(novedades(" 900 ", [{ item: "10", motivo: "Faltante del proveedor", observacion: "  llegó mojado " }]).lineas,
+    [{ item: "10", motivo: "Faltante del proveedor", observacion: "llegó mojado" }]);
+});
+
+test("el motivo va con el sentido de la diferencia: faltante o «Autorizado por Adolfo»", () => {
+  const faltan = recibir(estado(), "900", [["10", 55]]);
+  assert.throws(() => aplicarNovedadesRecibo(faltan, novedades("900", [{ item: "10", motivo: "Autorizado por Adolfo" }]), "x"), /llegó menos.*Faltante del proveedor/);
+  const sobran = recibir(estado(), "900", [["10", 65]]);
+  assert.throws(() => aplicarNovedadesRecibo(sobran, novedades("900", [{ item: "10", motivo: "Faltante del proveedor" }]), "x"), /llegó más.*Autorizado por Adolfo/);
+  assert.equal(aplicarNovedadesRecibo(sobran, novedades("900", [{ item: "10", motivo: "Autorizado por Adolfo" }]), "x").estado.novedadesRecibo.length, 1);
+  const completo = recibir(estado(), "900", [["10", 60]]);
+  assert.throws(() => aplicarNovedadesRecibo(completo, novedades("900", [{ item: "10", motivo: "Faltante del proveedor" }]), "x"), /ya no tiene diferencia/);
+});
+
+test("motivo al digitar: viaja en el recibo y queda como novedad, sin pasar por el resumen", () => {
+  const a = leerAccion({ solicitud: id(400), version: 1, tipo: "recibo_ciego", nit: "900", lineas: [
+    { solicitud: id(401), item: "10", cantidad: 55, motivo: "Producto rechazado por calidad" }, { solicitud: id(402), item: "20", cantidad: 50, motivo: "Faltante del proveedor" }] });
+  assert.equal(a.lineas[0].motivo, "Producto rechazado por calidad");
+  assert.throws(() => leerAccion({ solicitud: id(400), version: 1, tipo: "recibo_ciego", nit: "900",
+    lineas: [{ solicitud: id(401), item: "10", cantidad: 55, motivo: "Otro" }] }), /motivo de la lista/);
+  const { estado: e, evento } = aplicarReciboCiego(estado(), a.lineas, "900", new Date("2026-12-03T12:00:00Z"), "recibo@test");
+  // La papa llegó completa: su motivo no se guarda (no hay nada que explicar).
+  assert.deepEqual(e.novedadesRecibo.map((n) => [n.item, n.motivo, n.usuario]), [["10", "Producto rechazado por calidad", "recibo@test"]]);
+  assert.equal(alertasEstado(e).filter((x) => x.codigo === "RECIBO_SIN_MOTIVO").length, 0);
+  assert.match(evento.motivo, /10: Producto rechazado por calidad/);
+  // Motivo al revés: frena el recibo entero (no queda medio guardado).
+  assert.throws(() => aplicarReciboCiego(estado(), [{ solicitud: id(401), item: "10", cantidad: 55, motivo: "Autorizado por Adolfo" }], "900"), /llegó menos/);
 });
 
 test("una diferencia de recibo sin motivo es una alerta; con motivo desaparece", () => {
@@ -51,9 +77,9 @@ test("el último motivo reemplaza al anterior y el evento conserva ambos", () =>
   const e = recibir(estado(), "900", [["10", 55]]);
   const primero = aplicarNovedadesRecibo(e, novedades("900", [{ item: "10", motivo: "Faltante del proveedor" }]), "a@test").estado;
   const { estado: segundo, evento } = aplicarNovedadesRecibo(primero,
-    { ...novedades("900", [{ item: "10", motivo: "Entrega parcial: el resto llega en otro recibo" }]), solicitud: id(301) }, "b@test");
+    { ...novedades("900", [{ item: "10", motivo: "Diferencia de peso o de empaque" }]), solicitud: id(301) }, "b@test");
   assert.equal(segundo.novedadesRecibo.length, 1);
-  assert.equal(segundo.novedadesRecibo[0].motivo, "Entrega parcial: el resto llega en otro recibo");
+  assert.equal(segundo.novedadesRecibo[0].motivo, "Diferencia de peso o de empaque");
   assert.equal(evento.antes[0].motivo, "Faltante del proveedor");
 });
 

@@ -12,7 +12,7 @@ const redondear = (n) => Math.round((n + Number.EPSILON) * 1000) / 1000;
 const fallar = (mensaje, status = 400) => { throw new ErrorPublico(mensaje, status); };
 const uuid = (v) => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
 export const DIAS_ATRAS_REPORTE = 7;
-export const MOTIVOS_AVERIA = ["Maduro / sobremaduro", "Golpeado o maltratado", "Podrido o con hongos", "Daño en el transporte", "Deshidratado o marchito", "Otro"];
+export const MOTIVOS_AVERIA = ["Maduro / sobremaduro", "Golpeado o maltratado", "Podrido o con hongos", "Daño en el transporte", "Deshidratado o marchito", "Exceso de mercancía", "Otro"];
 export const TIPOS = { averia: "averías", transformacion: "transformaciones" };
 const MESES = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"];
 

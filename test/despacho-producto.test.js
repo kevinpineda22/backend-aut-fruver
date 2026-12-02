@@ -36,10 +36,12 @@ test("sin stock: entre todas las sedes no pasa de conteo + recibido, aunque trai
   assert.throws(() => aplicarDespachoProducto(estado(), accion([["001", 61], ["002", 40]], "urgente")), /Sin existencias de TOMATE.*100 KL/);
 });
 
-test("una sede que no pidió, o un despacho distinto al pedido sin motivo, se rechazan", () => {
+test("una sede que no pidió se rechaza; menos de lo pedido no pide motivo; de más, solo «Autorizado por Adolfo» (2026-12-02)", () => {
   assert.throws(() => aplicarDespachoProducto(estado(), accion([["003", 5]])), /no pidió/);
-  assert.throws(() => aplicarDespachoProducto(estado(), accion([["001", 50]])), /motivo/);
-  assert.equal(aplicarDespachoProducto(estado(), accion([["001", 50]], "Llegó dañado")).estado.despachos.length, 1);
+  assert.equal(aplicarDespachoProducto(estado(), accion([["001", 50]])).estado.despachos.length, 1);
+  assert.throws(() => aplicarDespachoProducto(estado(), accion([["001", 61]])), /Autorizado por Adolfo/);
+  assert.throws(() => aplicarDespachoProducto(estado(), accion([["001", 61]], "Llegó dañado")), /Autorizado por Adolfo/);
+  assert.equal(aplicarDespachoProducto(estado(), accion([["001", 61]], "Autorizado por Adolfo")).estado.despachos.length, 1);
 });
 
 test("sin conteo cuenta el inventario de SIESA del acopio (jefe del CEDI, 2026-11-27), y tampoco pasa de ahí", () => {
@@ -48,8 +50,7 @@ test("sin conteo cuenta el inventario de SIESA del acopio (jefe del CEDI, 2026-1
   assert.throws(() => aplicarDespachoProducto(e, accion([["001", 61], ["002", 40]], "urgente")), /Sin existencias.*inventario de SIESA.*100 KL/);
   e.base.items[0].acopioDisponible = -20; // SIESA en negativo: cuenta 0
   assert.throws(() => aplicarDespachoProducto(e, accion([["001", 60], ["002", 40]], "x")), /hay 80 KL/);
-  assert.throws(() => aplicarDespachoProducto(e, accion([["001", 40], ["002", 40]])), /motivo/);
-  assert.equal(aplicarDespachoProducto(e, accion([["001", 40], ["002", 40]], "Llegó menos: reparto proporcional")).estado.despachos.length, 2);
+  assert.equal(aplicarDespachoProducto(e, accion([["001", 40], ["002", 40]])).estado.despachos.length, 2, "repartir menos no pide motivo");
 });
 
 test("con el día cerrado, el despacho por producto también queda en consulta", async () => {
