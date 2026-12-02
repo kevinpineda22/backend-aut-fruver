@@ -7,18 +7,20 @@ import { NOMBRES_SEDES } from "../sedes.js";
 import { COSTOS_FIJOS_INICIALES, CONVERSIONES, TRANSFORMADOS } from "./conversiones.js";
 import { MOTIVOS_AVERIA, TIPOS, costearTransformacion, costosDeCompra, leerFechaReporte, leerReporte, planoAverias,
   origenesSinCatalogo, planoTransformaciones, productosReportables, vigentes } from "./reglas.js";
+import { armarAverias, armarTransformaciones } from "./envioSiesa.js";
 
-/* Averías y transformaciones (sql/007_novedades_sede.sql).
+/* Averías y transformaciones (sql/007_novedades_sede.sql, sql/010_novedades_envio.sql).
    - `sede` (permiso del líder): reportar y quitar lo de su sede del día.
    - `auditoria` (Viviana): ver todas las sedes, costear, generar el plano
-     (que CIERRA ese tipo para las sedes ese día) y reabrir. */
+     (que CIERRA ese tipo para las sedes ese día), reabrir y enviar a SIESA
+     (conector 264150, src/novedades/envioSiesa.js). */
 
 const SEDES = Object.entries(NOMBRES_SEDES).map(([codigo, nombre]) => ({ codigo, nombre }));
 const CACHE_CATALOGO_MS = 30 * 60 * 1000;
 const tipoBase = (t) => (t === "averias" ? "averia" : t === "transformaciones" ? "transformacion" : null);
 
 export function rutasNovedades({ supabase, pool, catalogo = consultarCatalogoFruver, maestro = (items) => consultarItemsMaestro(pool, items),
-  reloj = () => new Date() }) {
+  reloj = () => new Date(), flujoNovedades = null }) {
   const router = express.Router();
   // El catálogo sale de la réplica (varios segundos): una copia por instancia, 30 min.
   let cache = null;
@@ -71,15 +73,20 @@ export function rutasNovedades({ supabase, pool, catalogo = consultarCatalogoFru
     res.status(201).json({ ok: true, data: fila });
   }));
 
-  router.get("/auditoria", manejar(async (req, res) => {
-    const fecha = String(req.query.fecha || "");
-    if (!fechaValida(fecha)) throw new ErrorPublico("La fecha no es válida.", 400);
+  /** Lo del día que necesitan el panel, el plano y el envío. */
+  const cargarDia = async (fecha) => {
     const [filas, cierre, operaciones, fijos] = await Promise.all([delDia(fecha), cierres(fecha),
       supabase.select("fruver_operaciones", { select: "fecha_entrega,compras:estado->compras",
         and: `(fecha_entrega.gte.${sumarDias(fecha, -90)},fecha_entrega.lte.${fecha})`, order: "fecha_entrega.desc" }),
       supabase.select("fruver_transformacion_costos", { select: "item,costo,por,actualizado" })]);
-    const costosCompra = costosDeCompra(operaciones);
-    const costosFijos = { ...COSTOS_FIJOS_INICIALES, ...Object.fromEntries(fijos.map((f) => [f.item, Number(f.costo)])) };
+    return { filas, cierre, fijos, costosCompra: costosDeCompra(operaciones),
+      costosFijos: { ...COSTOS_FIJOS_INICIALES, ...Object.fromEntries(fijos.map((f) => [f.item, Number(f.costo)])) } };
+  };
+
+  router.get("/auditoria", manejar(async (req, res) => {
+    const fecha = String(req.query.fecha || "");
+    if (!fechaValida(fecha)) throw new ErrorPublico("La fecha no es válida.", 400);
+    const { filas, cierre, fijos, costosCompra, costosFijos } = await cargarDia(fecha);
     const averias = vigentes(filas, "averia");
     const transformaciones = vigentes(filas, "transformacion");
     const planos = {};
@@ -92,7 +99,7 @@ export function rutasNovedades({ supabase, pool, catalogo = consultarCatalogoFru
         transformaciones: transformaciones.filter((t) => t.bodega === s.codigo).length })),
       averias, anuladas: filas.filter((f) => f.anulada_en).length,
       transformaciones: transformaciones.map((t) => ({ ...t, costeo: costearTransformacion(t.datos, costosCompra, costosFijos) })),
-      cierre, planos,
+      cierre, planos, envioNovedades: flujoNovedades?.modo() || "apagado",
       costosFijos: [...new Set([...Object.keys(costosFijos), ...TRANSFORMADOS.map((t) => t.item), ...(planos.transformacion.sinCosto || [])])]
         .map((item) => ({ item, descripcion: TRANSFORMADOS.find((t) => t.item === item)?.descripcion
           || Object.values(CONVERSIONES).flat().find((d) => d.item === item)?.descripcion || item, costo: costosFijos[item] ?? null,
@@ -110,9 +117,18 @@ export function rutasNovedades({ supabase, pool, catalogo = consultarCatalogoFru
       return res.status(201).json({ ok: true, data: await supabase.rpc("fruver_transformacion_costos_guardar", { p_costos: costos, p_usuario: req.usuario.email }) });
     }
     const tipo = tipoBase(body.panel);
-    if (!tipo || !["cerrar", "reabrir"].includes(body.tipo)) throw new ErrorPublico("La operación no es válida.", 400);
+    if (!tipo || !["cerrar", "reabrir", "enviar"].includes(body.tipo)) throw new ErrorPublico("La operación no es válida.", 400);
     const fecha = String(body.fecha || "");
     if (!fechaValida(fecha)) throw new ErrorPublico("La fecha no es válida.", 400);
+    if (body.tipo === "enviar") {
+      if (!flujoNovedades) throw new ErrorPublico("El envío a SIESA no está disponible en este servidor.", 503);
+      if (body.forzar != null && typeof body.forzar !== "boolean") throw new ErrorPublico("La operación no es válida.", 400);
+      const dia = await cargarDia(fecha);
+      const armar = () => (tipo === "averia" ? armarAverias(fecha, vigentes(dia.filas, "averia"))
+        : armarTransformaciones(fecha, vigentes(dia.filas, "transformacion"), dia.costosCompra, dia.costosFijos));
+      const r = await flujoNovedades.enviar({ fecha, tipo, forzar: body.forzar === true, usuario: req.usuario.email, armar });
+      return res.status(r.guardado ? 201 : 202).json({ ok: true, data: r });
+    }
     res.status(201).json({ ok: true, data: await supabase.rpc("fruver_novedades_cerrar", { p_fecha: fecha, p_tipo: tipo, p_cerrar: body.tipo === "cerrar", p_usuario: req.usuario.email }) });
   }));
   return router;

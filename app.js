@@ -42,6 +42,7 @@ import { crearEnvioEntrada } from "./src/siesa/entradaEnvio.js";
 import { crearFlujoEntrada } from "./src/siesa/entradaFlujo.js";
 import { crearEnvioDespacho, crearFlujoDespacho } from "./src/siesa/despachoEnvio.js";
 import { rutasNovedades } from "./src/novedades/rutas.js";
+import { crearEnvioNovedades, crearFlujoNovedades } from "./src/novedades/envioSiesa.js";
 import { rutasMargen } from "./src/margen/rutas.js";
 import { rutasImportar } from "./src/envios/importar.js";
 
@@ -95,6 +96,8 @@ const envioEntrada = crearEnvioEntrada();
 const flujoEntrada = crearFlujoEntrada({ supabase, envio: envioEntrada });
 // Despacho a SIESA (CTI 67, conector 264092): apagado sin FRUVER_DESPACHO_SIESA=1 o FRUVER_SIESA_SANDBOX=1.
 const flujoDespacho = crearFlujoDespacho({ supabase, envio: crearEnvioDespacho() });
+// Averías y transformaciones a SIESA (conector 264150): apagado sin FRUVER_NOVEDADES_SIESA=1 o FRUVER_SIESA_SANDBOX=1.
+const flujoNovedades = crearFlujoNovedades({ supabase, envio: crearEnvioNovedades() });
 
 console.log(`[auth] FRUVER_AUTH=${modo}`);
 
@@ -202,7 +205,7 @@ for (const seccion of ["compra", "recibo", "despacho", "seguimiento", "auditoria
 // Averías y transformaciones (sql/007): la sede reporta; Auditoría ve todo y genera los planos.
 app.use("/api/fruver/novedades/sede", requiereModulo(RUTAS.novedades, { modo: "enforce", resolverAcceso }));
 app.use("/api/fruver/novedades/auditoria", requiereModulo(RUTAS.auditoria, { modo: "enforce", resolverAcceso }));
-app.use("/api/fruver/novedades", rutasNovedades({ supabase, pool }));
+app.use("/api/fruver/novedades", rutasNovedades({ supabase, pool, flujoNovedades }));
 
 // Importar pedidos de las tiendas desde Excel (Compra): entran como envío de la sede, marcados.
 app.use("/api/fruver/pedidos/importar", requiereModulo(RUTAS.compra, { modo: "enforce", resolverAcceso }), rutasImportar({ supabase, pool }));

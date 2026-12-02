@@ -36,7 +36,7 @@ export class ErrorPlano extends Error {}
 const fallar = (m) => { throw new ErrorPlano(m); };
 
 /** `f470_cant_base`: hasta 4 decimales, sin ceros de relleno. */
-const cantidadSiesa = (n) => String(Number((Math.round((n + Number.EPSILON) * 10000) / 10000).toFixed(4)));
+export const cantidadSiesa = (n) => String(Number((Math.round((n + Number.EPSILON) * 10000) / 10000).toFixed(4)));
 
 /** La marca que identifica el despacho de UNA sede en UNA entrega. Va al final de la nota y nunca se recorta. */
 export const marcaDespacho = (fecha, bodega) => `[FV ${fecha.replaceAll("-", "")} ${bodega}]`;

@@ -25,6 +25,9 @@ const MENSAJES_BASE = {
   NOVEDAD_NO_EXISTE: { status: 404, error: "Ese reporte no existe o es de otra sede. Actualice la pantalla." },
   SOLICITUD_REUTILIZADA: { status: 409, error: "El identificador ya corresponde a otro reporte. Actualice la pantalla e intente de nuevo." },
   BORRADOR_DESACTUALIZADO: { status: 409, error: "El pedido se cambió desde otro equipo. Se cargó lo último que quedó guardado." },
+  NOVEDADES_ABIERTAS: { status: 409, error: "Genere primero el plano de este día: solo se envía a SIESA lo que ya está cerrado para las sedes." },
+  ENVIO_NOVEDADES_CAMBIO: { status: 409, error: "Otra persona ya está enviando o envió este plano. Actualice la pantalla." },
+  NOVEDADES_ENVIADAS: { status: 409, error: "Este plano ya se envió a SIESA (o está sin confirmar): no se puede reabrir para las sedes. Corrija la diferencia en SIESA." },
 };
 
 export function respuestaError(response, error, mensaje) {

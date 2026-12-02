@@ -414,6 +414,20 @@ El GET de Auditoría trae `envioDespacho`: `"apagado"`, `"sandbox"` o `"activo"`
 
 **Confirmado por Contabilidad (2026-11-27):** la salida del PV009 va con C.O. 009 (así lo hace Tomás), y Machado (01201) sí recibe fruver del CEDI (ya está en `src/sedes.js`, sin lista de precios).
 
+**Prueba real (2026-12-02, local con base en memoria, POST de verdad al 264092; Tomás deshace):**
+
+| Intento | Resultado |
+|---|---|
+| 1: 5098 1 KL + 5068 2 UND a Copacabana | **Rechazado**: «Item:0005068 Bodega:PV009 — Item sin cantidad disponible, faltante −2». No se creó nada (verificado). El formato del conector pasó: el rechazo es de inventario. |
+| 2: 5098 1 KL + 11166 1 KL | **CTI-00001874, aprobada (estado 1)**, nota con la marca `[FV 20261202 PV001]`. SIESA contestó «Importacion exitosa» **sin número**: el docto sale de la relectura. Tardó **~55 s**. |
+| 3: mismo plano, base nueva, candado cerrado | **Adoptó** la 1874 sin intentar POST. |
+
+Lo que esto obliga en la operación:
+- **SIESA no deja despachar sin existencia en PV009.** La entrada del día (§6.1) tiene que estar en SIESA ANTES del despacho, o cada sede se rechaza por faltante.
+- **Un documento de prueba con la marca del día se adopta como el real.** Si se prueba en un día de operación, hay que anular el de prueba antes de enviar esa sede en producción (los anulados no cuentan).
+- SIESA tarda casi lo mismo que el corte del POST (60 s, `connekta.js`). Si lo pasa, queda `incierto` y «Reintentar» lo adopta por la marca: no duplica, pero asusta.
+- El rechazo por renglón ahora se muestra en claro (`detalleError`), no como JSON.
+
 **Para prender el envío real, en orden:**
 1. ~~Conector propio con CTI / 67 / estado 1 / motivo 02 / UN 002~~: hecho, 264092 (2026-12-02).
 2. ~~Probar en local con `FRUVER_SIESA_SANDBOX=1`~~: hecho (2026-11-28).
@@ -457,7 +471,62 @@ Como `Novedades.html` de la app de Tomás (sede + panel del administrador). La s
 - Villahermosa (`00201`) aparece porque está en `NOMBRES_SEDES`: reporta, pero confirmar con Inventarios si sus averías van en el mismo plano.
 - Front: sección «Averías y transformaciones» (`novedades/NovedadesSede.jsx`, prefijo `fns-`); Auditoría `auditoria/NovedadesAuditoria.jsx` (`fna-`), panel fuera de la operación de compra (un día sin compra igual puede tener averías).
 
-**No se envía a SIESA:** es el mismo Excel que hoy se sube a mano. El envío por conector queda para cuando se haga el de despacho (§6.5). Igual que en §6.6, la sede la elige el usuario.
+**Sin el envío prendido, no va a SIESA:** es el mismo Excel que hoy se sube a mano. Igual que en §6.6, la sede la elige el usuario.
+
+**Envío por conector (programado 2026-12-02, APAGADO).** Conector **264150 `TRANFORMACIONES_FRUVER_DEV`** (María José).
+
+Definición del conector:
+
+| Zona | Variables | Fijo |
+|---|---|---|
+| Documentos (450) | `TIPO_DTO`, `FECHA_DOCUMENTO=8 (AAAAMMDD)`, `CLASE_DTO`, `NOTA`, `CONCEPTO` | C.O. 001, consecutivo automático, estado 1 |
+| Movimientos (470 v05) | `TIPO_DTO`, `CONSECUTIVO`, `NRO_REGISTRO`, `BODEGA`, `CONCEPTO`, `MOTIVO`, `CENTRO_OPERA_MOVIMIENTO`, `UNIDAD_MEDIDA`, `CANTIDAD`, `ITEM`, `COSTO_UNITARIO` | C.O. 001, U.N. 002, cantidad 2 = 0 |
+
+Cómo se llena:
+
+| Documento | Tipo / clase / concepto / motivo |
+|---|---|
+| Salida de transformación | CSA / 62 / 602 / 10 |
+| Entrada de transformación | CEI / 61 / 601 / 06 |
+| Avería | CSA / 62 / 602 / 03 (María José lo dio como provisional) |
+
+El C.O. del movimiento es el de la tienda.
+
+Medido con la consulta `merkahorro_fruver_novedades` (CSA/CEI aprobados con «FRUVER» en la nota, últimos 30 días):
+
+| Origen | C.O. | Tipo | Concepto | Motivo | U.N. | Costo | Líneas | Doctos |
+|---|---|---|---|---|---|---|---|---|
+| AVERIA | 001 | CSA | 602 | 03 | 002 | con costo | 1.934 | 21 |
+| TRANSFORMACION | 001 | CEI | 601 | 06 | 002 | con costo | 738 | 17 |
+| TRANSFORMACION | 001 | CSA | 602 | 10 | 002 | con costo | 891 | 22 |
+| OTRO | 001 | CSA | 602 | 03 | 002 | con costo | 10 | 1 |
+
+- C.O. 001, motivos 10/06 y U.N. 002 coinciden con lo fijo y con lo que dijo María José. **El motivo 03 de la avería es el que se usa hoy**, no uno nuevo.
+- **Las entradas (CEI) llevan costo.** El 264150 lo traía fijo en 0; Johan dejó `f470_costo_prom_uni` variable (`COSTO_UNITARIO`, 2026-12-02). Las salidas van en 0: SIESA pone el promedio.
+- Hay 22 salidas de transformación y 17 entradas: los días 4, 15, 18, 21 y 22 de noviembre tienen la CSA sin su CEI. Pregunta abierta a Kevin.
+- Anti-duplicado: consulta propia **`merkahorro_docs_novedades`** (Tipo, Nro, Clase, Fecha, Estado, Notas; CSA/CEI del C.O. 001 con «FRUVER» en la nota, 30 días).
+
+Cómo funciona (`src/novedades/envioSiesa.js`, `sql/010_novedades_envio.sql`):
+
+1. Solo se envía lo **cerrado** para las sedes. En Auditoría, «Enviar a SIESA» cierra el panel (igual que «Generar plano») y envía; no hace falta el Excel.
+2. Un envío por día y por tipo. Transformaciones = **un solo POST con la CSA y la CEI**: si SIESA rechaza, no queda ninguna de las dos. Averías = una CSA.
+3. La nota es la de Inventarios + una marca: «TRANSFORMACIONES FRUVER 2 DE DICIEMBRE 2026 [FV TRANSF 20261202]», «… [FV AVERIA 20261202]».
+4. Antes de enviar se lee la consulta:
+   - con la marca → ya está, se **adopta** y no se manda;
+   - del mismo día, sin marca, con «TRANSFORMACI» / «AVERIA» en la nota → subido con el Excel: **frena**. Auditoría puede «Enviar de todas formas» (queda `forzado`);
+   - sin poder leerla → no se manda nada.
+5. SIESA contesta sin número: el documento sale de **releer**. Aceptado y no visto → «Sin confirmar en SIESA»; el reintento busca primero y adopta.
+6. Una transformación con alguna entrada sin costo **no se envía** (entraría a costo 0 y hundiría el promedio).
+7. El estado vive en `fruver_novedades_cierre.envio` con compare-and-swap (`fruver_novedades_envio_guardar`). Enviado o sin confirmar, **no se puede reabrir** para las sedes (`NOVEDADES_ENVIADAS`), y la pantalla esconde el Excel y «Reabrir».
+
+Verificado (2026-12-02): 18 pruebas en `test/novedades-envio.test.js` + 4 de pantalla; `buscar` en solo lectura contra la consulta real reconoce los Excel del 11-nov, 15-nov y 1-dic por tipo y día. **No probado:** ningún POST real al 264150.
+
+Para prenderlo, en orden:
+
+1. Deploy del backend y del front. Apagado no cambia nada: la pantalla no muestra el envío.
+2. Correr `sql/010_novedades_envio.sql` en Supabase (sin él, «Enviar a SIESA» falla antes de mandar nada).
+3. Prueba real de un día con Tomás (como la del despacho, §6.5), para confirmar que el 264150 acepta el JSON.
+4. `FRUVER_NOVEDADES_SIESA=1` en Vercel y redeploy. Avisar a Inventarios que deja de subir los dos Excel.
 
 ### 6.8 Margen de venta — hecho 2026-11-24
 

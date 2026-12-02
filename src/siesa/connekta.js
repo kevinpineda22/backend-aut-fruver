@@ -34,13 +34,23 @@ export function respuestaOk(data) {
   return true;
 }
 
+/* El rechazo del conector viene como renglones del plano:
+   { f_valor: "Item:0005068Bodega:PV009", f_detalle: "Movto Inventario: Item sin cantidad disponible Faltante Inv.: -2.000000 …" }.
+   Medido 2026-12-02 (prueba real del despacho). En pantalla lo lee un auditor: se dice en claro, no el JSON. */
+const valorSiesa = (v) => texto(v).replace(/Item:\s*0*(\S+?)\s*Bodega:\s*(\S+)/i, "Ítem $1, bodega $2");
+const detalleSiesa = (v) => texto(v).replace(/(-?\d+)\.0+(?!\d)/g, "$1").replace(/(-?\d+\.\d*?)0+(?!\d)/g, "$1");
+const esRenglonSiesa = (e) => e != null && typeof e === "object" && ("f_detalle" in e || "f_valor" in e);
+const errorEnClaro = (v) => (Array.isArray(v) && v.length && v.every(esRenglonSiesa)
+  ? v.map((e) => [valorSiesa(e.f_valor), detalleSiesa(e.f_detalle)].filter(Boolean).join(": ")).join(" · ")
+  : aTexto(v));
+
 export function detalleError(data) {
   if (data == null) return "sin respuesta";
   if (typeof data === "string") return data.slice(0, 800);
   const errores = data.Errores ?? data.errores;
-  if (Array.isArray(errores) && errores.length) return aTexto(errores).slice(0, 800);
+  if (Array.isArray(errores) && errores.length) return errorEnClaro(errores).slice(0, 800);
   const d = data.detalle ?? data.mensaje ?? data.error;
-  if (d != null && aTexto(d)) return aTexto(d).slice(0, 800);
+  if (d != null && aTexto(d)) return errorEnClaro(d).slice(0, 800);
   return aTexto(data).slice(0, 800);
 }
 
