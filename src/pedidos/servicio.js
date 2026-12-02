@@ -9,6 +9,7 @@ import {
   rangoEstacional, sumarDias, ventanas,
 } from "./reglas.js";
 import { armarSugerido } from "./sugerido.js";
+import { sePide } from "./productosQueSePiden.js";
 
 /** 1 = lunes … 7 = domingo (como ISODOW de Postgres). */
 const diaIso = (fecha) => ((new Date(`${fecha}T00:00:00Z`).getUTCDay() + 6) % 7) + 1;
@@ -39,7 +40,9 @@ export async function calcularSugerido({ pool, inventario, entrega, dias, moment
   const mermaDesde = sumarDias(hoy, -DIAS_MERMA);
 
   const ultimoDato = await consultarUltimoDato(pool);
-  const ventas = await consultarVentas(pool, { desde, hasta: ayer });
+  // Solo lo que se pide al CEDI (productosQueSePiden.js): pulpas, zumos o lo armado en tienda se venden pero no se piden.
+  // Filtrar acá también ahorra la lectura de inventario en SIESA de lo que no se muestra.
+  const ventas = (await consultarVentas(pool, { desde, hasta: ayer })).filter((v) => sePide(v.item));
   if (!ventas.length) throw new ErrorPublico("No hay ventas de fruver en las últimas semanas para calcular el pedido.", 404);
   const items = [...new Set(ventas.map((v) => v.item))];
 

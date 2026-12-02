@@ -140,7 +140,13 @@ Antes era un directorio propio con alta y baja. Ahora **los proveedores los crea
 
 ## 3. Cómo se calcula el sugerido
 
-Fruver = grupo `40-LEGUMBRE` de SIESA. Para cada sede y cada producto:
+Fruver = grupo `40-LEGUMBRE` de SIESA, **pero solo los productos que se piden al CEDI**: la lista de `src/pedidos/productosQueSePiden.js` (178 códigos, del Excel «Producto que se compra», 2026-12-02). Para cambiarla, editar ese archivo y desplegar.
+
+- **Lo vendido que no está en la lista no sale.** Al 2-dic eran 75 productos: pulpas, zumos, ajíes, paquetes de verdura armados en tienda… Tampoco se consulta su inventario en SIESA (el sugerido real bajó de ~30 s a 16 s).
+- **Lo que está en la lista y no tiene venta en la historia tampoco sale: no hay de dónde sugerir.** Al 2-dic eran 31: las 26 OFERTA para paqueteo, acelga, 3 aromáticas y las bandejas de champiñón 188444/188445. Ojo: las que se venden son las 188414/188415.
+- El Excel trae dos nombres con un mismo código: 179773 (plátano verde y maduro extra) y 5075 (zukini y zukini amarillo). En SIESA es un solo producto cada uno.
+
+Para cada sede y cada producto:
 
 | Paso | Qué es | Cálculo |
 |---|---|---|
@@ -519,7 +525,18 @@ Cómo funciona (`src/novedades/envioSiesa.js`, `sql/010_novedades_envio.sql`):
 6. Una transformación con alguna entrada sin costo **no se envía** (entraría a costo 0 y hundiría el promedio).
 7. El estado vive en `fruver_novedades_cierre.envio` con compare-and-swap (`fruver_novedades_envio_guardar`). Enviado o sin confirmar, **no se puede reabrir** para las sedes (`NOVEDADES_ENVIADAS`), y la pantalla esconde el Excel y «Reabrir».
 
-Verificado (2026-12-02): 18 pruebas en `test/novedades-envio.test.js` + 4 de pantalla; `buscar` en solo lectura contra la consulta real reconoce los Excel del 11-nov, 15-nov y 1-dic por tipo y día. **No probado:** ningún POST real al 264150.
+Verificado (2026-12-02): 18 pruebas en `test/novedades-envio.test.js` + 4 de pantalla; `buscar` en solo lectura contra la consulta real reconoce los Excel del 11-nov, 15-nov y 1-dic por tipo y día.
+
+**Prueba real (2026-12-02, Tomás las anula).** JSON armado con `armarTransformaciones` / `armarAverias`, con nota de prueba «[FV PRUEBA …]» (producción no la adopta ni la cuenta como Excel):
+
+| Envío | Respuesta | Documentos | Contenido |
+|---|---|---|---|
+| Transformación PV001 | «Importacion exitosa», 11,6 s, sin número | CSA-00016298 + CEI-00014362, aprobados | Salen 2 KL de 4736; entra 1 UND de 187330 a $7.593,47 |
+| Avería PV001 | «Importacion exitosa», 8,9 s, sin número | CSA-00016299, aprobado | 1 KL de 4736, motivo 03 |
+
+- CSA y CEI en un solo POST con `CONSECUTIVO: 0` cada uno: SIESA los crea por separado y pone cada renglón en el suyo.
+- Con `merkahorro_fruver_novedades`, cada grupo sumó exactamente 1 renglón y 1 documento: avería 03, CEI 06 con costo, CSA 10. Todos con C.O. 001 y U.N. 002.
+- El flujo completo desde la pantalla (cierre, `envio` guardado, relectura con la marca real) no pasó por esta prueba: lo cubren las pruebas automáticas.
 
 Para prenderlo, en orden:
 
