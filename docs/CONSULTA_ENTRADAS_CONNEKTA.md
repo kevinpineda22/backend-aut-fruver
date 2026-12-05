@@ -30,7 +30,7 @@ SELECT LTRIM(RTRIM(D.f350_id_tipo_docto)) AS Tipo, D.f350_consec_docto AS Nro, D
 FROM dbo.t350_co_docto_contable AS D
 INNER JOIN dbo.t451_cm_docto_compras AS C ON C.f451_rowid_docto = D.f350_rowid
 INNER JOIN dbo.t200_mm_terceros AS T ON T.f200_rowid = D.f350_rowid_tercero
-WHERE D.f350_fecha >= DATEADD(day, -7, GETDATE()) AND LTRIM(RTRIM(D.f350_id_tipo_docto)) = 'CEA'
+WHERE D.f350_fecha >= DATEADD(day, -7, GETDATE()) AND LTRIM(RTRIM(D.f350_id_tipo_docto)) IN ('CEA', 'DSE')
 ORDER BY D.f350_consec_docto OFFSET 0 ROWS
 ```
 
@@ -69,3 +69,14 @@ Registrada en Connekta como `merkahorro_fruver_entradas` y leída con las creden
 
 - Trae TODAS las CEA de la compañía, no solo PV009. Sirve igual (mismo NIT + misma factura = misma factura), pero crece ~190 filas por día: con la ventana de 7 días queda lejos del tope de 20 páginas.
 - Estado `0` cuenta como existente (no se reenvía). Es lo seguro.
+
+## 2026-12-04: tiene que traer también las DSE
+
+Las compras a **PVARIOS-FRUVER** (plaza, fincas, vendedores sin factura) van por **DSE**, no por CEA
+(`src/siesa/entradaAlmacen.js`). El backend busca la DSE por tercero + referencia igual que la CEA.
+
+Medido hoy: la consulta registrada trae **solo CEA** (1.387 filas, 0 DSE). Hay que cambiar el filtro a
+`IN ('CEA', 'DSE')` (el SQL de arriba ya está así) y **volver a asignarla** al consumidor (editar resetea los permisos).
+
+Mientras no traiga DSE, enviar una entrada de PVARIOS **se niega** («la consulta … no trae documentos DSE»):
+sin esa lectura un reintento crearía dos DSE. Las CEA siguen funcionando igual.

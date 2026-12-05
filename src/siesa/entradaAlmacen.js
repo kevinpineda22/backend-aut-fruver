@@ -32,6 +32,38 @@ export const ENTRADA_FRUVER = Object.freeze({
 });
 export const LARGO_FACTURA = 12; // f451_num_docto_referencia
 
+/* Vendedores sin tercero propio (plaza, campesinos, fincas). En SIESA se les compra con
+   el tercero genérico PVARIOS-FRUVER (o sus hermanos PVARIOS, PVARIOS-CARNES), y esas
+   compras NO van por CEA sino por DSE, «docto entradas de almacén otras compras»:
+   1.805 DSE contra 7 CEA de PVARIOS-FRUVER en 180 días (réplica, 2026-12-04). Misma
+   clase (entrada por compra), misma compañía y misma bodega PV009: el conector 263231
+   sirve igual porque Id_tipo_docto ya es variable; solo cambia ese valor (María José,
+   2026-12-04: «todo igual»).
+   - Notas: el NOMBRE del vendedor real («WILSON MEJIA», «FINCA»), no el del genérico.
+   - Referencia: no traen factura. Hoy la escriben a mano («CEDI 32699», «PV95») y SIESA
+     no la valida. El sistema pone una propia (FV + fecha + n.º) que conoce ANTES de
+     mandar, porque el anti-duplicado busca por tercero + referencia: «CEDI + n.º del
+     DSE» no se puede, ese número no existe hasta que SIESA crea el documento. */
+export const esTerceroGenerico = (nit) => /^PVARIOS/i.test(String(nit ?? "").trim());
+export const tipoDoctoDe = (nit) => (esTerceroGenerico(nit) ? "DSE" : ENTRADA_FRUVER.tipoDocto);
+export const LARGO_VENDEDOR = 120;
+
+/** Nombre del vendedor real de una compra a un tercero genérico: va en las notas de la DSE. */
+export function leerVendedor(valor) {
+  const vendedor = typeof valor === "string" ? valor.trim().replace(/\s+/g, " ") : "";
+  if (!vendedor) throw new ErrorEntrada("Escriba el nombre del vendedor: va en las notas del documento soporte.");
+  if (vendedor.length > LARGO_VENDEDOR) throw new ErrorEntrada(`El nombre del vendedor admite hasta ${LARGO_VENDEDOR} caracteres.`);
+  return vendedor;
+}
+
+/** Referencia de la DSE: FV + AAMMDD de la entrega + consecutivo del día ("FV261204-01": 11 de los 12 que admite SIESA). */
+export function referenciaGenerica(entrega, usadas = []) {
+  const prefijo = `FV${String(entrega).replaceAll("-", "").slice(2)}-`;
+  const n = usadas.map((r) => String(r || "").toUpperCase()).filter((r) => r.startsWith(prefijo))
+    .reduce((max, r) => Math.max(max, Number(r.slice(prefijo.length)) || 0), 0) + 1;
+  return `${prefijo}${String(n).padStart(2, "0")}`;
+}
+
 const decimal = (n) => String(Number((Math.round((n + Number.EPSILON) * 10000) / 10000).toFixed(4)));
 const pesos = (n) => String(Math.round(Number(n)));
 
@@ -50,22 +82,29 @@ export function leerFactura(valor) {
   return factura;
 }
 
+/* Tercero de SIESA (f200_id, alfanumérico de 15). Casi todos son el NIT en dígitos,
+   pero hay terceros genéricos con letras: PVARIOS-FRUVER (el vendedor sin tercero
+   propio, como la plaza; de fruver va por DSE, ver arriba). Un NIT con
+   puntos o dígito de verificación («900.123-4») no es un id de SIESA. */
+export const terceroValido = (v) => /^\d{1,15}$/.test(v) || /^(?=.*[A-Za-z])[A-Za-z0-9-]{1,15}$/.test(v);
+
 /** "2026-11-24" → "20261124" */
 export const fechaCompacta = (iso) => String(iso).replaceAll("-", "");
 
 /**
  * @param {object} p
- * @param {string} p.nit        NIT del proveedor, solo dígitos (viene de SIESA)
+ * @param {string} p.nit        tercero de SIESA: NIT en dígitos o un genérico como PVARIOS-FRUVER
  * @param {string} p.proveedor  nombre, va en las notas
+ * @param {string} [p.vendedor] vendedor real si el tercero es genérico (PVARIOS): va en las notas en vez del proveedor
  * @param {string} p.factura    N.º de factura (≤ 12)
  * @param {string} p.fecha      AAAA-MM-DD, fecha del recibo
  * @param {Array<{item, um, cantidad, valor}>} p.lineas  cantidad RECIBIDA y valor total del renglón. Un ítem
  *   puede venir en dos renglones si se compró a dos costos: cada compra entra con su costo (Contabilidad, 2026-11-27).
  * @returns {{ Documentos: object[], Movimientos: object[] }}
  */
-export function armarEntradaAlmacen({ nit, proveedor, factura, fecha, lineas }) {
+export function armarEntradaAlmacen({ nit, proveedor, vendedor, factura, fecha, lineas }) {
   const t = ENTRADA_FRUVER;
-  if (!/^\d{1,15}$/.test(String(nit || ""))) throw new ErrorEntrada("El NIT del proveedor no es válido para SIESA.");
+  if (!terceroValido(String(nit || ""))) throw new ErrorEntrada("El NIT del proveedor no es válido para SIESA.");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(fecha || ""))) throw new ErrorEntrada("La fecha de la entrada no es válida.");
   const referencia = leerFactura(factura);
   const renglones = (lineas || []).filter((l) => l.cantidad > 0);
@@ -75,18 +114,20 @@ export function armarEntradaAlmacen({ nit, proveedor, factura, fecha, lineas }) 
     if (!l.um) throw new ErrorEntrada(`El ítem ${l.item} no tiene unidad de medida.`);
     if (!(Number.isFinite(l.valor) && l.valor >= 0)) throw new ErrorEntrada(`El ítem ${l.item} no tiene costo.`);
   }
+  const tipo = tipoDoctoDe(nit);
+  const notas = esTerceroGenerico(nit) ? leerVendedor(vendedor) : String(proveedor || "").trim();
   return {
     Documentos: [{
-      Id_tipo_docto: t.tipoDocto,
+      Id_tipo_docto: tipo,
       Consecutivo_documento: "1", // SIESA lo recalcula (F_CONSEC_AUTO_REG = 1)
       Fecha_AAAAMMDD: fechaCompacta(fecha),
       TerceroNIT: String(nit),
-      Notas_doc: String(proveedor || "").trim().slice(0, 255),
+      Notas_doc: notas.slice(0, 255),
       sucursal: t.sucursal,
       Documento_referencia: referencia,
     }],
     Movimientos: renglones.map((l, i) => ({
-      Id_tipo_docto: t.tipoDocto,
+      Id_tipo_docto: tipo,
       Nro_documento: "1", // amarra el renglón al documento 1 de este envío
       Nro_registro: String(i + 1),
       Bodega: t.bodega,

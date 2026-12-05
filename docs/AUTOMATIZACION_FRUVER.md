@@ -557,19 +557,9 @@ Como `Margen.html` de Tomás. Sección «Margen de venta» (`/automatizacion-fru
 - **No se replica** el «cierre de costos» de las 6:00 a. m. (`setCostLock`): Tomás lo tiene apagado (`return false`).
 - Rutas `GET/POST /api/fruver/margen` (`src/margen/`). Front `margen/MargenVenta.jsx` (prefijo `fmv-`); la fórmula está duplicada en `margen/margenVista.js` para recalcular al escribir.
 
-### 6.9 Importar pedidos desde Excel — hecho 2026-11-24
+### 6.9 Importar pedidos desde Excel — RETIRADO 2026-12-04
 
-Como `Importar.html` / `importarPedidos` de Tomás. Sección «Importar pedidos» (`/automatizacion-fruver/pedidos/importar`): cuelga del permiso de Compra, no hay que asignar nada.
-
-- El front lee el Excel (primera hoja), reconoce columnas por alias (FECHA ENTREGA, SEDE, DESCRIPCION, CANTIDAD, ITEM opcional), empareja sede (código, nombre o una palabra que sea de UNA sola sede: «Girardota» no, «Parque» sí) y producto (ITEM manda; si no, descripción exacta o prefijo con un solo candidato), suma el mismo producto repetido y agrupa por (entrega, sede). Muestra la vista previa y las filas con problema, que no se importan. Plantilla con hojas PEDIDO, PRODUCTOS y SEDES.
-- `POST /api/fruver/pedidos/importar` (`src/envios/importar.js`) valida todo de nuevo contra el catálogo y `NOMBRES_SEDES`, y cada pedido entra por el **mismo RPC** del envío de la sede (`fruver_registrar_envio`): **sin SQL nuevo**. Va con `parametros.importado = true` y el archivo, `dias = 1`, `enviado_por` = quien importó, renglones sin sugerido (origen `agregado`). Compra, Seguimiento y el sugerido de la sede lo muestran como «Importado».
-- **Diferencias con Tomás, a propósito:**
-  - No reemplaza ni suma: un pedido enviado no se reabre (§6). Si la sede ya envió → «Ya había enviado: no se cambió».
-  - La fecha es de **entrega** (hoy a 7 días). Un archivo con FECHA PEDIDO y sin FECHA ENTREGA se rechaza: Tomás sumaba un día al pedido (con excepciones de domingo) y acá no se adivina.
-  - No entra a un día cerrado en el CEDI (§6.2).
-  - No pasa por la hora de publicación del sugerido: lo importa Compra, no el líder.
-- Cada pedido es su propia transacción: uno que falla no tumba a los demás; la respuesta trae el estado de cada uno.
-- Si Compra ya abrió la operación de esa entrega, lo importado entra con «Recargar pedidos» en Compra (igual que un envío tardío). La pantalla de resultado lo recuerda.
+Existió del 2026-11-24 al 2026-12-04 (`POST /api/fruver/pedidos/importar`, `src/envios/importar.js`, pantalla `/automatizacion-fruver/pedidos/importar`). Se quitó: los pedidos llegan solo desde «Sugerido» de cada sede. Si vuelve a hacer falta, está en el historial de git.
 
 ### 6.10 Compra solo a proveedores creados en SIESA — hecho 2026-11-24
 

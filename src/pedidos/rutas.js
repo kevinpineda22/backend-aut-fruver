@@ -2,7 +2,7 @@ import { fechaValida, respuestaError } from "../http.js";
 import { DIAS_COBERTURA_MAX, DIAS_ENTREGA_MAX, HORA_PUBLICACION_TEXTO, ahoraColombia, sugeridoPublicado, sumarDias } from "./reglas.js";
 import { calcularSugerido } from "./servicio.js";
 import { aplicarEnvios } from "../envios/reglas.js";
-import { enviosEntre } from "../envios/servicio.js";
+import { enviosEntre, sedesQueEnviaron } from "../envios/servicio.js";
 
 /** Lee `entrega` y `dias`. Si no sirven, devuelve el mensaje de error. */
 export function leerParametros(query, hoy) {
@@ -79,6 +79,24 @@ export function manejadorCompra({ pool, inventario, supabase }) {
         ok: true,
         data: { ...sugerido, envios: null, avisoEnvios: "No se pudieron leer los pedidos que enviaron las sedes. Intente de nuevo en unos minutos." },
       });
+    }
+  };
+}
+
+/**
+ * `GET ?entrega` → qué sedes ya enviaron su pedido (sin líneas, sin SIESA, sin cálculo).
+ * Compra lo consulta cada minuto y, si llegó una sede nueva, incorpora los pedidos
+ * sola (reunión 2026-12-04: «debería recargarse solo cuando una sede monte su pedido»).
+ */
+export function manejadorEnviosCompra({ supabase }) {
+  return async (request, response) => {
+    const entrega = String(request.query.entrega || "");
+    if (!fechaValida(entrega)) return response.status(400).json({ ok: false, error: "La fecha de entrega no es valida." });
+    try {
+      const envios = await sedesQueEnviaron({ supabase, entrega });
+      return response.json({ ok: true, data: { envios } });
+    } catch (error) {
+      return respuestaError(response, error, "No fue posible consultar los pedidos enviados.");
     }
   };
 }

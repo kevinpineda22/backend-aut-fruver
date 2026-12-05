@@ -44,6 +44,12 @@ export async function borrarBorradorSede({ supabase, bodega, entrega }) {
   await supabase.rpc("fruver_borrador_borrar", { p_bodega: bodega, p_entrega: entrega });
 }
 
+/** Solo qué sedes enviaron para esa entrega y cuándo: sin líneas. Barato para consultar seguido. */
+export async function sedesQueEnviaron({ supabase, entrega }) {
+  const filas = await supabase.select("fruver_envios", { select: "bodega,sede_nombre,enviado_en", fecha_entrega: `eq.${entrega}` });
+  return (filas || []).map((f) => ({ bodega: f.bodega, sedeNombre: f.sede_nombre, enviadoEn: f.enviado_en }));
+}
+
 /** Pedidos enviados con entrega entre `desde` y `hasta` (incluidas). */
 export async function enviosEntre({ supabase, desde, hasta }) {
   const filas = await supabase.select("fruver_envios", {

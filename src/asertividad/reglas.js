@@ -39,9 +39,6 @@ import {
   AJUSTE_QUINCENA, DIAS_ENTRENO_QUINCENA, faseQuincena, fechasComparables, indiceQuincena, sumarDias, ventaEsperada,
 } from "../pedidos/reglas.js";
 
-export const SEMANAS_DEFECTO = 8;
-export const SEMANAS_MIN = 2;
-export const SEMANAS_MAX = 16;
 /** Días entre el último dato de la réplica y el día pronosticado (se calcula hoy para mañana; la réplica trae hasta ayer). */
 export const RETRASO_DATOS = 2;
 

@@ -15,8 +15,8 @@
    REVISAR INVENTARIO Y NOTA PARA EL COMPRADOR (reunión 2026-11-25). El líder
    puede marcar un producto con «Revisar inventario» (lo que dice SIESA no es lo
    que hay en la sede, y por eso el sugerido sale mal) y dejarle una nota al
-   comprador. Viajan dentro de `parametros` (jsonb) del pedido, como
-   `importado`: así no hace falta tocar la tabla ni la función de la base.
+   comprador. Viajan dentro de `parametros` (jsonb) del pedido: así no hace
+   falta tocar la tabla ni la función de la base.
    ============================================================================= */
 
 import { fechaValida } from "../http.js";
@@ -150,8 +150,6 @@ export function respuestaEnvio(fila) {
     dias: fila.dias,
     enviadoPor: fila.enviado_por,
     enviadoEn: fila.enviado_en,
-    // Cargado desde Excel por Compra: no lo envió el líder ni vio un sugerido.
-    importado: Boolean(fila.parametros?.importado),
     nota: texto(fila.parametros?.notaComprador, NOTA_MAXIMA),
     resumen: resumenEnvio(fila.fruver_envio_lineas || []),
     lineas,
@@ -209,7 +207,7 @@ export function aplicarEnvios(sugerido, envios) {
       const e = envios.find((x) => x.bodega === s.codigo);
       return e
         ? {
-          bodega: s.codigo, enviado: true, enviadoPor: e.enviadoPor, enviadoEn: e.enviadoEn, importado: e.importado, resumen: e.resumen,
+          bodega: s.codigo, enviado: true, enviadoPor: e.enviadoPor, enviadoEn: e.enviadoEn, resumen: e.resumen,
           nota: e.nota || null, revisarInventario: e.lineas.filter((l) => l.revisarInventario).map((l) => l.item),
         }
         : { bodega: s.codigo, enviado: false };

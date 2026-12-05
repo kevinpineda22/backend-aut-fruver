@@ -23,7 +23,7 @@ const clave = (v) => {
 };
 
 /** Acciones que mueven mercancía o cambian lo pedido: no se permiten con el día cerrado. */
-export const ACCIONES_FISICAS = new Set(["pedidos", "compra", "compras", "recibo", "recibo_ciego", "recibo_novedades",
+export const ACCIONES_FISICAS = new Set(["pedidos", "compra", "compras", "recibo", "recibo_ciego", "recibo_novedades", "recibo_rechazo", "producto_oportunidad",
   "despacho", "despachos", "despacho_producto", "cierre_camion", "ajuste"]);
 
 export function revisarDiaAbierto(estado, accion) {

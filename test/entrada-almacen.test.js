@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CONECTOR_ENTRADA, armarEntradaAlmacen, leerFactura, valorEnPesos } from "../src/siesa/entradaAlmacen.js";
+import { CONECTOR_ENTRADA, armarEntradaAlmacen, leerFactura, referenciaGenerica, valorEnPesos } from "../src/siesa/entradaAlmacen.js";
 import {
   alertasEstado, anularEntradaSiesa, aplicarAccion, aplicarEntradaSiesa, aplicarNovedadesRecibo, aplicarReciboCiego,
   facturasProveedores, leerAccion, prepararEnvioEntrada, repartirRecibido,
@@ -58,6 +58,10 @@ test("rechaza lo que SIESA rechazaría", () => {
   assert.throws(() => leerFactura("FE-1234567890"), /12 caracteres/);
   assert.throws(() => leerFactura("  "), /número de la factura/);
   assert.throws(() => armarEntradaAlmacen({ ...base, nit: "900.123-4" }), /NIT/);
+  assert.throws(() => armarEntradaAlmacen({ ...base, nit: "900123-4" }), /NIT/);
+  assert.throws(() => armarEntradaAlmacen({ ...base, nit: "PVARIOS FRUVER" }), /NIT/);
+  // El vendedor genérico (plaza, campesinos) entra con su tercero tal cual (CEA 368363, 2026-12-04).
+  assert.equal(armarEntradaAlmacen({ ...base, nit: "PVARIOS-FRUVER", vendedor: "Wilson Mejia" }).Documentos[0].TerceroNIT, "PVARIOS-FRUVER");
   assert.throws(() => armarEntradaAlmacen({ ...base, lineas: [] }), /recibidos/);
   assert.throws(() => armarEntradaAlmacen({ ...base, lineas: [{ item: "A-1", um: "KL", cantidad: 1, valor: 1 }] }), /código SIESA/);
   assert.throws(() => armarEntradaAlmacen({ ...base, lineas: [{ item: "1", um: null, cantidad: 1, valor: 1 }] }), /unidad/);
@@ -195,4 +199,47 @@ test("un producto en $0 (bonificación) entra en $0: no se bloquea (Contabilidad
   e.compras[1].costo = 0;
   const { estado: nuevo } = aplicarEntradaSiesa(e, aprobar(), ctx);
   assert.deepEqual(movimientos(nuevo), [["181192", "140", "588000"], ["5058", "116", "0"]]);
+});
+
+/* PVARIOS (plaza, fincas): DSE con el vendedor real en las notas y referencia del sistema (2026-12-04). */
+test("PVARIOS arma una DSE con el vendedor en las notas; sin vendedor no arma", () => {
+  const base = { nit: "PVARIOS-FRUVER", proveedor: "PVARIOS FRUVER", factura: "FV261204-01", fecha: "2026-12-04",
+    lineas: [{ item: "181192", um: "KL", cantidad: 10, valor: 42000 }] };
+  const p = armarEntradaAlmacen({ ...base, vendedor: "  Wilson   Mejia " });
+  assert.equal(p.Documentos[0].Id_tipo_docto, "DSE");
+  assert.equal(p.Movimientos[0].Id_tipo_docto, "DSE");
+  assert.equal(p.Documentos[0].Notas_doc, "Wilson Mejia");
+  assert.equal(p.Documentos[0].Documento_referencia, "FV261204-01");
+  // Bodega, C.O. y unidad de negocio, iguales a la CEA («todo igual»).
+  assert.deepEqual([p.Movimientos[0].Bodega, p.Movimientos[0].CO_movimiento, p.Movimientos[0].Unidad_negocio], ["PV009", "009", "002"]);
+  assert.throws(() => armarEntradaAlmacen(base), /vendedor/);
+  // Un proveedor con factura sigue por CEA y con su nombre en las notas.
+  assert.equal(armarEntradaAlmacen({ ...base, nit: "900", vendedor: "X" }).Documentos[0].Notas_doc, "PVARIOS FRUVER");
+  assert.equal(armarEntradaAlmacen({ ...base, nit: "900" }).Documentos[0].Id_tipo_docto, "CEA");
+});
+
+test("referencia de la DSE: FV + fecha + consecutivo del día, siempre de 12 o menos", () => {
+  assert.equal(referenciaGenerica("2026-12-04"), "FV261204-01");
+  assert.equal(referenciaGenerica("2026-12-04", ["FV261204-01", "fv261204-07", "FE 1", "FV261203-09", null]), "FV261204-08");
+  assert.ok(referenciaGenerica("2026-12-04", Array.from({ length: 150 }, (_, i) => `FV261204-${i + 1}`)).length <= 12);
+});
+
+test("aprobar a PVARIOS: pide el vendedor en vez de la factura y numera una DSE por vendedor", () => {
+  const pv = "PVARIOS-FRUVER";
+  const e0 = { ...estado(), compras: [
+    { id: id(11), item: "181192", nit: pv, proveedor: "PVARIOS FRUVER", cantidad: 140, costo: 4200 },
+    { id: id(12), item: "5058", nit: pv, proveedor: "PVARIOS FRUVER", cantidad: 116, costo: 2000 },
+  ] };
+  const e = aplicarReciboCiego(e0, [["181192", 140], ["5058", 116]].map(([item, cantidad], i) => ({ solicitud: id(210 + i), item, cantidad })), pv).estado;
+  const accion = (n, vendedor, compras) => leerAccion({ solicitud: id(n), version: 1, tipo: "entrada_siesa", nit: pv, vendedor, compras });
+  assert.throws(() => accion(500, "  ", [id(11)]), /vendedor/);
+  const uno = aplicarEntradaSiesa(e, accion(501, "Wilson Mejia", [id(11)]), ctx);
+  const [a] = uno.estado.entradasSiesa;
+  assert.deepEqual([a.factura, a.tipoDocto, a.vendedor], ["FV261124-01", "DSE", "Wilson Mejia"]);
+  assert.equal(a.payload.Documentos[0].Notas_doc, "Wilson Mejia");
+  assert.match(uno.evento.motivo, /documento soporte FV261124-01 \(vendedor Wilson Mejia\)/);
+  const dos = aplicarEntradaSiesa(uno.estado, accion(502, "Finca La Esperanza", [id(12)]), ctx);
+  assert.deepEqual(dos.estado.entradasSiesa.map((x) => x.factura), ["FV261124-01", "FV261124-02"]);
+  // Un proveedor normal sigue pidiendo factura.
+  assert.throws(() => leerAccion({ solicitud: id(503), version: 1, tipo: "entrada_siesa", nit: "900", vendedor: "X" }), /factura/);
 });

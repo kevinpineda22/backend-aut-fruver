@@ -38,3 +38,31 @@ test("buscar: aparea por NIT y factura normalizada, ignora anuladas; sin Connekt
   assert.equal(normalizarFactura(" fe  101 "), "FE 101");
   await assert.rejects(crearEnvioEntrada({ env: {} }).buscar({ nit: "1", factura: "x" }));
 });
+
+test("buscar con un tercero con letras (PVARIOS-FRUVER) busca su DSE y no la confunde con otro genérico", async () => {
+  const filas = [
+    { Tipo: "DSE", Nro: 10, Nit: "PVARIOS-CARNES", Referencia: "FV261204-01", Estado: "1" },
+    { Tipo: "DSE", Nro: 11, Nit: "PVARIOS", Referencia: "FV261204-01", Estado: "1" },
+    { Tipo: "CEA", Nro: 13, Nit: "PVARIOS-FRUVER", Referencia: "FV261204-01", Estado: "1" },
+    { Tipo: "DSE", Nro: 12, Nit: "pvarios-fruver ", Referencia: "fv261204-01", Estado: "1" },
+  ];
+  const envio = crearEnvioEntrada({ env, fetchImpl: async () => respuesta(200, { codigo: 0, detalle: { Table: filas, "total_páginas": 1 } }) });
+  // La CEA 13 tiene el mismo tercero y referencia, pero no es el documento que se manda.
+  assert.deepEqual((await envio.buscar({ nit: "PVARIOS-FRUVER", factura: "FV261204-01" })).map((e) => e.numero), ["12"]);
+  assert.deepEqual(await envio.buscar({ nit: "PVARIOS-FRUVER", factura: "FV261204-02" }), []);
+  // Sin tercero no se pregunta: devolver «no existe» haría mandar a ciegas.
+  await assert.rejects(envio.buscar({ nit: "", factura: "BARBO-1" }), /tercero/);
+});
+
+test("si la consulta no trae ninguna DSE, buscar a PVARIOS lanza (no se manda a ciegas); la CEA sigue igual", async () => {
+  const filas = [{ Tipo: "CEA", Nro: 1, Nit: "900123", Referencia: "FE 1", Estado: "1" }];
+  const envio = crearEnvioEntrada({ env, fetchImpl: async () => respuesta(200, { codigo: 0, detalle: { Table: filas, "total_páginas": 1 } }) });
+  await assert.rejects(envio.buscar({ nit: "PVARIOS-FRUVER", factura: "FV261204-01" }), /no trae documentos DSE/);
+  assert.equal((await envio.buscar({ nit: "900123", factura: "FE 1" })).length, 1);
+});
+
+test("sandbox de una DSE dice DSE", async () => {
+  const r = await crearEnvioEntrada({ env: { ...env, FRUVER_SIESA_SANDBOX: "1" }, fetchImpl: async () => { throw new Error("no"); } })
+    .enviar({ Documentos: [{ Id_tipo_docto: "DSE" }], Movimientos: [] }, { id: "abcd1234-x" });
+  assert.equal(r.docto, "SANDBOX-DSE-ABCD1234");
+});

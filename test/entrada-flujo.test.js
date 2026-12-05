@@ -118,3 +118,18 @@ test("el evento del resultado guarda lo que contestó SIESA (para el Seguimiento
   const adoptada = await correr(envioFalso({ existentes: [{ numero: "359999" }] }));
   assert.equal(adoptada.db.guardados.at(-1).p_evento.siesa.resultado, "ya_existia");
 });
+
+test("PVARIOS: el documento que se ve en la relectura se nombra DSE", async () => {
+  const pv = "PVARIOS-FRUVER";
+  const e0 = { ...base(), compras: [{ id: id(1), item: "181192", nit: pv, proveedor: "PVARIOS FRUVER", cantidad: 10, costo: 4200 }] };
+  const recibido = aplicarReciboCiego(e0, [{ solicitud: id(2), item: "181192", cantidad: 10 }], pv).estado;
+  const estado = aplicarEntradaSiesa(recibido, leerAccion({ solicitud: id(3), version: 1, tipo: "entrada_siesa", nit: pv, vendedor: "Wilson Mejia" }),
+    { entrega: "2026-11-24", usuario: "viviana@test" }).estado;
+  const envio = envioFalso({ despues: [{ numero: "32800", estado: "1" }] });
+  const db = base_de_datos(estado);
+  const flujo = crearFlujoEntrada({ supabase: db, envio, uuid: () => id(99) });
+  await flujo.enviar({ entrega: "2026-11-24", actual: structuredClone(db.fila), usuario: "viviana@test",
+    accion: leerAccion({ solicitud: id(10), version: 5, tipo: "entrada_siesa_enviar", nit: pv }) });
+  const [entrada] = db.fila.estado.entradasSiesa;
+  assert.deepEqual([entrada.estado, entrada.docto, entrada.factura], ["enviado", "DSE-00032800", "FV261124-01"]);
+});

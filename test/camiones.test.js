@@ -61,3 +61,33 @@ test("resumen: Llano pidió pero no tiene despacho; el día cerrado bloquea cerr
   assert.deepEqual(resumenCamiones(estado()).map((c) => [c.bodega, c.estado, c.despachados]), [["001", "abierto", 2], ["002", "sin_despacho", 0]]);
   assert.throws(() => revisarDiaAbierto({ cierreDia: { cerrado: true } }, { tipo: "cierre_camion" }), /cerrado en el CEDI/);
 });
+
+/* Corregir lo despachado al cerrar el camión (reunión 2026-12-04): sin volver a Despacho. */
+const conRecibo = () => ({ ...estado(), compras: [{ id: id(20), item: "181192", nit: "9", cantidad: 100 }, { id: id(21), item: "5058", nit: "9", cantidad: 20 }],
+  recibos: [{ id: id(22), compraId: id(20), cantidad: 100 }, { id: id(23), compraId: id(21), cantidad: 20 }] });
+
+test("al cerrar se corrige lo despachado: baja desde el último despacho y la copia sale corregida", () => {
+  const { estado: nuevo, evento } = aplicarCierreCamion(conRecibo(), camion({ cantidades: [{ item: "181192", cantidad: 45 }, { item: "5058", cantidad: 20 }] }), "d@x", ahora);
+  assert.deepEqual(nuevo.despachos.filter((d) => d.item === "181192").map((d) => d.cantidad), [45, 0]);
+  assert.deepEqual(nuevo.camiones["001"].detalle.map((d) => [d.item, d.despachado]), [["181192", 45], ["5058", 20]]);
+  assert.deepEqual(evento.correcciones, [{ item: "181192", descripcion: "TOMATE", um: "KL", antes: 60, ahora: 45 }]);
+  assert.match(evento.motivo, /Corregido en el camión: TOMATE 60 → 45 KL/);
+  assert.equal(alertasEstado(nuevo).some((a) => a.codigo === "CAMION_DESACTUALIZADO"), false);
+});
+
+test("si sube, agrega la diferencia; pasar el pedido pide «Autorizado por Adolfo» y nunca pasa de lo recibido", () => {
+  const { estado: nuevo } = aplicarCierreCamion(conRecibo(), camion({ cantidades: [{ item: "181192", cantidad: 60 }, { item: "5058", cantidad: 20 }] }), "d@x", ahora);
+  assert.equal(nuevo.despachos.length, 3);
+  const e = conRecibo();
+  e.base.items[0].sedes["001"] = 50;
+  assert.throws(() => aplicarCierreCamion(e, camion({ cantidades: [{ item: "181192", cantidad: 70 }] }), "d@x", ahora), /Autorizado por Adolfo/);
+  const ok = aplicarCierreCamion(e, camion({ cantidades: [{ item: "181192", cantidad: 70 }], motivo: "Autorizado por Adolfo" }), "d@x", ahora).estado;
+  assert.equal(ok.despachos.at(-1).cantidad, 10);
+  assert.throws(() => aplicarCierreCamion(e, camion({ cantidades: [{ item: "181192", cantidad: 101 }], motivo: "Autorizado por Adolfo" }), "d@x", ahora), /Sin existencias/);
+});
+
+test("las cantidades del camión se validan", () => {
+  assert.throws(() => camion({ cantidades: [{ item: "181192", cantidad: -1 }] }), /cantidades válidas/);
+  assert.throws(() => camion({ cantidades: [{ item: "181192", cantidad: 1 }, { item: "181192", cantidad: 2 }] }), /repetidos/);
+  assert.throws(() => aplicarCierreCamion(conRecibo(), camion({ cantidades: [{ item: "999", cantidad: 1 }] }), "d@x", ahora), /no es de esta sede/);
+});

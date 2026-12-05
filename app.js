@@ -29,7 +29,7 @@ import { manejadorAsertividad } from "./src/asertividad/rutas.js";
 import { manejadorCumplimiento } from "./src/cumplimiento/rutas.js";
 import { cronAutorizado, manejadorFotoSugerido } from "./src/fotos/rutas.js";
 import { rutasBorrador, rutasEnvio, rutasSeguimiento } from "./src/envios/rutas.js";
-import { manejadorCompra, manejadorSugerido } from "./src/pedidos/rutas.js";
+import { manejadorCompra, manejadorEnviosCompra, manejadorSugerido } from "./src/pedidos/rutas.js";
 import { crearClienteInventario } from "./src/siesa/inventario.js";
 import { rutasProveedores } from "./src/proveedores/rutas.js";
 import { crearAlmacenProveedores, crearClienteProveedoresSiesa } from "./src/proveedores/siesa.js";
@@ -44,7 +44,6 @@ import { crearEnvioDespacho, crearFlujoDespacho } from "./src/siesa/despachoEnvi
 import { rutasNovedades } from "./src/novedades/rutas.js";
 import { crearEnvioNovedades, crearFlujoNovedades } from "./src/novedades/envioSiesa.js";
 import { rutasMargen } from "./src/margen/rutas.js";
-import { rutasImportar } from "./src/envios/importar.js";
 
 /** Ruta del sistema en el front. Cada sección es una ruta hija con su permiso:
     quien tiene asignada `/automatizacion-fruver` entra a todas; a un líder se le
@@ -169,6 +168,8 @@ app.use("/api/fruver/sugerido/borrador", acceso(RUTAS.sugerido), rutasBorrador({
 
 // Compra (compras): el cálculo con lo que enviaron las sedes encima.
 app.get("/api/fruver/pedidos/sugerido", acceso(RUTAS.compra), manejadorCompra({ pool, inventario, supabase }));
+// Liviano: qué sedes ya enviaron. Compra lo consulta cada minuto para recargar sola.
+app.get("/api/fruver/pedidos/envios", acceso(RUTAS.compra), manejadorEnviosCompra({ supabase }));
 
 // Seguimiento: ¿las sedes pidieron lo sugerido?
 app.use("/api/fruver/seguimiento", acceso(RUTAS.seguimiento), rutasSeguimiento({ supabase }));
@@ -206,9 +207,6 @@ for (const seccion of ["compra", "recibo", "despacho", "seguimiento", "auditoria
 app.use("/api/fruver/novedades/sede", requiereModulo(RUTAS.novedades, { modo: "enforce", resolverAcceso }));
 app.use("/api/fruver/novedades/auditoria", requiereModulo(RUTAS.auditoria, { modo: "enforce", resolverAcceso }));
 app.use("/api/fruver/novedades", rutasNovedades({ supabase, pool, flujoNovedades }));
-
-// Importar pedidos de las tiendas desde Excel (Compra): entran como envío de la sede, marcados.
-app.use("/api/fruver/pedidos/importar", requiereModulo(RUTAS.compra, { modo: "enforce", resolverAcceso }), rutasImportar({ supabase, pool }));
 
 // Margen de venta por entrega (sql/008).
 app.use("/api/fruver/margen", requiereModulo(RUTAS.margen, { modo: "enforce", resolverAcceso }), rutasMargen({ supabase }));

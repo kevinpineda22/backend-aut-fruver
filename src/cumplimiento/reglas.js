@@ -30,14 +30,18 @@ const r3 = (n) => Math.round((n + Number.EPSILON) * 1000) / 1000;
  *   proveedor ese día, a él; si a varios, no se puede saber: queda sin atribuir.
  */
 export function atribuir(estado) {
-  const compras = (estado.compras || []).filter((c) => c.cantidad > 0);
+  // Una entrega rechazada (compra en 0 con `rechazo`) cuenta como pedida y no recibida: el proveedor falló.
+  const compras = (estado.compras || []).filter((c) => c.cantidad > 0 || c.rechazo?.cantidad > 0);
   const lineas = new Map();
   for (const c of compras) {
     const clave = `${c.item}|${c.nit}`;
     const l = lineas.get(clave) || { item: c.item, nit: c.nit, proveedor: c.proveedor || c.nit, pedido: 0, recibido: 0,
       valorCosto: 0, cantidadCosto: 0, recibos: 0 };
-    l.pedido = r3(l.pedido + c.cantidad);
-    if (c.costo != null) { l.valorCosto += c.costo * c.cantidad; l.cantidadCosto += c.cantidad; }
+    const cantidad = c.cantidad > 0 ? c.cantidad : c.rechazo.cantidad;
+    l.pedido = r3(l.pedido + cantidad);
+    if (c.costo != null) { l.valorCosto += c.costo * cantidad; l.cantidadCosto += cantidad; }
+    // El rechazo es un recibo registrado (se miró y se devolvió), no un recibo que falta.
+    if (!(c.cantidad > 0)) { l.recibos++; l.rechazado = true; }
     lineas.set(clave, l);
   }
   const porId = new Map((estado.compras || []).map((c) => [c.id, c]));

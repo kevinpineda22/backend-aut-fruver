@@ -7,17 +7,19 @@ import { calcularSugerido, consultarCatalogoFruver } from "../pedidos/servicio.j
 import { aplicarCierreCamion, resumenCamiones } from "./camiones.js";
 import { aplicarPlanoDespacho, resumenPlanos } from "./planoDespacho.js";
 import { aplicarReciboTienda, auditoriaRecibosTienda, vistaTienda } from "./reciboTienda.js";
+import { aplicarRechazoRecibo } from "./rechazoRecibo.js";
+import { aplicarProductoOportunidad } from "./oportunidad.js";
 import { consultarSeguimiento, leerRango } from "./seguimientoSiesa.js";
 import { aplicarConteo, buscarConteoAnterior, reabrirConteo, revisarDiaAbierto, usarConteo } from "./cierreDia.js";
 import { contactoPedidoDe, contactosDeFicha, leerNit } from "../proveedores/reglas.js";
 import { crearVerificadorNit, nitsDeSiesa } from "./nitSiesa.js";
 import { crearHistorialProveedores } from "./historialProveedores.js";
-import { alertasEstado, anularEntradaSiesa, aplicarAccion, aplicarCompras, aplicarDespachoProducto, aplicarDespachos, aplicarEntradaSiesa, aplicarNovedadesRecibo, aplicarReciboCiego, baseDeCompra, facturasProveedores, leerAccion, leerEntrega, productoProveedor, reporteDespacho, vistaRecibo } from "./reglas.js";
+import { alertasEstado, anularEntradaSiesa, aplicarAccion, aplicarCompras, aplicarDespachoProducto, aplicarDespachos, aplicarEntradaSiesa, aplicarNovedadesRecibo, aplicarReciboCiego, baseDeCompra, facturasProveedores, leerAccion, leerEntrega, productoProveedor, referenciaItem, reporteDespacho, vistaRecibo } from "./reglas.js";
 
 /* Qué sección puede registrar cada acción. Auditoría (Viviana) solo corrige
    COSTOS: un `ajuste` (cantidades) nunca le corresponde, aunque lo intente. */
-const permisos = { abrir: ["compra"], pedidos: ["compra"], compra: ["compra"], compras: ["compra"], costo: ["compra", "auditoria"],
-  recibo: ["recibo"], recibo_ciego: ["recibo"], recibo_novedades: ["recibo"], despacho: ["despacho"], despachos: ["despacho"], despacho_producto: ["despacho"], cierre_camion: ["despacho"],
+const permisos = { abrir: ["compra"], pedidos: ["compra"], producto_oportunidad: ["compra"], compra: ["compra"], compras: ["compra"], costo: ["compra", "auditoria"],
+  recibo: ["recibo"], recibo_ciego: ["recibo"], recibo_novedades: ["recibo"], recibo_rechazo: ["recibo"], despacho: ["despacho"], despachos: ["despacho"], despacho_producto: ["despacho"], cierre_camion: ["despacho"],
   entrada_siesa: ["auditoria"], entrada_siesa_anular: ["auditoria"], entrada_siesa_enviar: ["auditoria"],
   // Cierre del día: módulo propio (reunión 2026-11-25) para quien cuenta en el CEDI; Auditoría lo sigue viendo.
   conteo_cedi: ["auditoria", "cierre"], conteo_cedi_reabrir: ["auditoria", "cierre"],
@@ -31,6 +33,14 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
   const router = express.Router();
   const verificarNits = crearVerificadorNit(proveedoresSiesa);
   const historial = historialProveedores || (pool ? crearHistorialProveedores({ pool }) : null);
+  // El catálogo sale de la réplica (varios segundos): una copia por instancia, 30 min (como Novedades).
+  let catalogoGuardado = null;
+  const catalogoFruver = async () => {
+    if (catalogoGuardado && Date.now() - catalogoGuardado.en < 30 * 60_000) return catalogoGuardado.items;
+    const items = await catalogo({ pool });
+    catalogoGuardado = { items, en: Date.now() };
+    return items;
+  };
   const manejar = (accion) => async (req, res) => {
     try { await accion(req, res); }
     catch (error) {
@@ -65,10 +75,11 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
       ...(req.fruverSeccion === "auditoria" && { facturas: facturasProveedores(operacion.estado), recibosTienda: auditoriaRecibosTienda(operacion.estado),
         envioEntrada: flujoEntrada?.modo() || "apagado", envioDespacho: flujoDespacho?.modo() || "apagado" }) } : null });
   }));
-  // Productos de fruver para el conteo del CEDI: cualquiera puede haber quedado, no solo los pedidos hoy.
+  // Productos de fruver para el conteo del CEDI (cualquiera puede haber quedado, no solo los pedidos hoy)
+  // y para la compra sin pedido de Compra (reunión 2026-12-04).
   router.get("/catalogo", manejar(async (req, res) => {
-    if (!["auditoria", "cierre"].includes(req.fruverSeccion)) throw new ErrorPublico("No tiene permiso para consultar el catálogo.", 403);
-    res.json({ ok: true, data: { items: await catalogo({ pool }) } });
+    if (!["auditoria", "cierre", "compra"].includes(req.fruverSeccion)) throw new ErrorPublico("No tiene permiso para consultar el catálogo.", 403);
+    res.json({ ok: true, data: { items: await catalogoFruver() } });
   }));
   // Proveedor sugerido: a quién le compra el CEDI cada producto. Si la réplica falla, Compra sigue sin sugerencias.
   router.get("/historial-proveedores", manejar(async (req, res) => {
@@ -174,6 +185,8 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
         for (const p of base.items) {
           const anterior = actual.estado.base.items.find((i) => i.item === p.item);
           if (anterior) {
+            // Era compra sin pedido y ahora una sede lo pidió: las sedes a las que ya se despachó siguen en el reparto.
+            if (anterior.oportunidad) for (const b of Object.keys(anterior.sedes)) if (!Object.hasOwn(p.sedes, b)) p.sedes[b] = 0;
             p.acopioDisponible = anterior.acopioDisponible;
             if (Object.hasOwn(anterior, "acopioSiesa")) p.acopioSiesa = anterior.acopioSiesa;
             p.comprar = p.acopioDisponible == null ? null : Math.max(0, p.pedidoTiendas - p.acopioDisponible);
@@ -222,6 +235,14 @@ export function rutasOperaciones({ supabase, pool, inventario, calcular = calcul
     } else if (accion.tipo === "recibo_ciego") {
       if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
       ({ estado, evento } = aplicarReciboCiego(actual.estado, accion.lineas, accion.nit, new Date(), req.usuario.email));
+    } else if (accion.tipo === "producto_oportunidad") {
+      if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
+      const producto = (await catalogoFruver()).find((p) => referenciaItem(p.item) === referenciaItem(accion.item));
+      if (!producto) throw new ErrorPublico("El producto no está en el catálogo de Fruver.", 400);
+      ({ estado, evento } = aplicarProductoOportunidad(actual.estado, accion, producto, req.usuario.email));
+    } else if (accion.tipo === "recibo_rechazo") {
+      if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
+      ({ estado, evento } = aplicarRechazoRecibo(actual.estado, accion, req.usuario.email));
     } else if (accion.tipo === "recibo_novedades") {
       if (!actual) throw new ErrorPublico("Compras debe abrir la operación para esta entrega.", 409);
       ({ estado, evento } = aplicarNovedadesRecibo(actual.estado, accion, req.usuario.email));

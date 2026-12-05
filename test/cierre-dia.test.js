@@ -162,7 +162,7 @@ test("ruta: Cierre del día como módulo propio: cuenta y cierra, pero no ve cos
   } finally { cierre.cerrar(); }
 });
 
-test("ruta: con el día cerrado, recibo y despacho se rechazan; el costo de Auditoría sigue; el catálogo es solo de Auditoría", async () => {
+test("ruta: con el día cerrado, recibo y despacho se rechazan; el costo de Auditoría sigue; el catálogo es de Auditoría y Compra, no de Recibo", async () => {
   const e = { ...estado({ tipo: "siesa" }), cierreDia: { cerrado: true, lineas: [] } };
   const filas = [{ fecha_entrega: "2026-11-24", version: 1, estado: e }];
   const recibo = await servidor(filas, "recibo");
@@ -179,6 +179,7 @@ test("ruta: con el día cerrado, recibo y despacho se rechazan; el costo de Audi
       objetivoId: id(1), costo: 4100, motivo: "Factura" });
     assert.equal(c.status, 201);
     assert.equal((await fetch(`${auditoria.url}/catalogo`).then((x) => x.json())).data.items.length, 1);
-    assert.equal((await fetch(`${compra.url}/catalogo`)).status, 403);
+    assert.equal((await fetch(`${compra.url}/catalogo`)).status, 200);
+    assert.equal((await fetch(`${recibo.url}/catalogo`)).status, 403);
   } finally { recibo.cerrar(); auditoria.cerrar(); compra.cerrar(); }
 });

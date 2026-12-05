@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { sugeridoAbierto } from "../src/envios/rutas.js";
 import { sugeridoPublicado } from "../src/pedidos/reglas.js";
-import { manejadorCompra, manejadorSugerido } from "../src/pedidos/rutas.js";
+import { manejadorCompra, manejadorEnviosCompra, manejadorSugerido } from "../src/pedidos/rutas.js";
 
 const respuestaFalsa = () => {
   const r = { codigo: 200, cuerpo: null };
@@ -57,5 +57,26 @@ describe("horario del sugerido: a cualquier hora", () => {
     let siguio = false;
     sugeridoAbierto(reloj(16))({}, respuestaFalsa(), () => { siguio = true; });
     assert.equal(siguio, true);
+  });
+});
+
+/* Reunión 2026-12-04: Compra se recarga sola cuando una sede envía. Lo consulta cada
+   minuto, así que no puede tocar SIESA ni traer las líneas. */
+describe("qué sedes enviaron (para la recarga automática de Compra)", () => {
+  it("devuelve solo bodega, nombre y hora, sin consultar SIESA", async () => {
+    const pedidas = [];
+    const supabase = { select: async (tabla, filtro) => { pedidas.push([tabla, filtro]); return [
+      { bodega: "PV001", sede_nombre: "Plaza", enviado_en: "2026-12-04T20:00:00Z" }]; } };
+    const r = respuestaFalsa();
+    await manejadorEnviosCompra({ supabase })({ query: { entrega: "2026-12-05" } }, r);
+    assert.equal(r.codigo, 200);
+    assert.deepEqual(r.cuerpo.data.envios, [{ bodega: "PV001", sedeNombre: "Plaza", enviadoEn: "2026-12-04T20:00:00Z" }]);
+    assert.deepEqual(pedidas, [["fruver_envios", { select: "bodega,sede_nombre,enviado_en", fecha_entrega: "eq.2026-12-05" }]]);
+  });
+
+  it("rechaza una fecha inválida sin consultar", async () => {
+    const r = respuestaFalsa();
+    await manejadorEnviosCompra({ supabase: { select: () => { throw new Error("no debía consultar"); } } })({ query: { entrega: "mañana" } }, r);
+    assert.equal(r.codigo, 400);
   });
 });

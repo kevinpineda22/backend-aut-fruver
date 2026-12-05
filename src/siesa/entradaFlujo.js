@@ -17,7 +17,8 @@
 import { randomUUID } from "node:crypto";
 import { ErrorPublico } from "../http.js";
 import { cerrarEnvioEntrada, prepararEnvioEntrada } from "../operaciones/reglas.js";
-import { documentoCea, estadoSiesa } from "./entradaEnvio.js";
+import { tipoDoctoDe } from "./entradaAlmacen.js";
+import { documentoEntrada, estadoSiesa } from "./entradaEnvio.js";
 
 const tabla = "fruver_operaciones";
 /** Lo que contestó SIESA, para el Seguimiento. Va en el EVENTO, no en el estado: el estado se reescribe en cada guardado. */
@@ -31,7 +32,7 @@ export function recorteSiesa(r) {
   }
   return { resultado: r.resultado, status: r.status ?? null, detalle: r.detalle ?? null, respuesta };
 }
-const nombreDocto = (d) => (d == null || d === "" ? null : /^\d+$/.test(String(d)) ? documentoCea(d) : String(d));
+const nombreDocto = (d, tipo = "CEA") => (d == null || d === "" ? null : /^\d+$/.test(String(d)) ? documentoEntrada(d, tipo) : String(d));
 
 export function crearFlujoEntrada({ supabase, envio, ahora = () => new Date(), uuid = randomUUID, intentosCierre = 3 }) {
   const guardar = (entrega, version, estado, solicitud, evento) => supabase.rpc("fruver_guardar_operacion", {
@@ -40,6 +41,7 @@ export function crearFlujoEntrada({ supabase, envio, ahora = () => new Date(), u
 
   async function resolver(entrada) {
     const { nit, factura } = entrada;
+    const tipo = tipoDoctoDe(nit); // CEA, o DSE para PVARIOS
     let existentes = [];
     if (!(envio.sandbox() && !envio.verificable())) {
       try { existentes = await envio.buscar({ nit, factura }); } catch (error) {
@@ -48,9 +50,9 @@ export function crearFlujoEntrada({ supabase, envio, ahora = () => new Date(), u
       }
     }
     if (existentes.length) {
-      if (existentes.length > 1) console.warn(`[entrada] SIESA tiene ${existentes.length} CEA de ${nit} con la factura ${factura}: duplicado en el ERP, revisar.`);
-      return { estado: "enviado", externa: true, docto: nombreDocto(existentes[0].numero), estadoSiesa: estadoSiesa(existentes[0]),
-        siesa: { paso: "verificar", resultado: "ya_existia", detalle: `${existentes.length} CEA con esa factura: ${existentes.map((e) => e.numero).join(", ")}` } };
+      if (existentes.length > 1) console.warn(`[entrada] SIESA tiene ${existentes.length} ${tipo} de ${nit} con la factura ${factura}: duplicado en el ERP, revisar.`);
+      return { estado: "enviado", externa: true, docto: nombreDocto(existentes[0].numero, tipo), estadoSiesa: estadoSiesa(existentes[0]),
+        siesa: { paso: "verificar", resultado: "ya_existia", detalle: `${existentes.length} ${tipo} con esa factura: ${existentes.map((e) => e.numero).join(", ")}` } };
     }
     const r = await envio.enviar(entrada.payload, { id: entrada.id });
     const siesa = { paso: "enviar", ...recorteSiesa(r), ...(r.sandbox && { sandbox: true }) };
@@ -60,12 +62,12 @@ export function crearFlujoEntrada({ supabase, envio, ahora = () => new Date(), u
     try {
       const vistas = await envio.buscar({ nit, factura });
       // El estado (aprobada / en elaboración) lo fija el conector: se lee para que la pantalla diga la verdad.
-      if (vistas.length) return { estado: "enviado", docto: nombreDocto(vistas[0].numero), estadoSiesa: estadoSiesa(vistas[0]),
+      if (vistas.length) return { estado: "enviado", docto: nombreDocto(vistas[0].numero, tipo), estadoSiesa: estadoSiesa(vistas[0]),
         siesa: { ...siesa, relectura: "encontrada" } };
     } catch (error) {
-      return { estado: "incierto", docto: nombreDocto(r.docto), detalle: `SIESA aceptó el envío, pero no se pudo releer: ${error.message}`, siesa: { ...siesa, relectura: "fallo" } };
+      return { estado: "incierto", docto: nombreDocto(r.docto, tipo), detalle: `SIESA aceptó el envío, pero no se pudo releer: ${error.message}`, siesa: { ...siesa, relectura: "fallo" } };
     }
-    return { estado: "incierto", docto: nombreDocto(r.docto), detalle: "SIESA aceptó el envío, pero la entrada todavía no aparece en la consulta.", siesa: { ...siesa, relectura: "no_aparece" } };
+    return { estado: "incierto", docto: nombreDocto(r.docto, tipo), detalle: "SIESA aceptó el envío, pero la entrada todavía no aparece en la consulta.", siesa: { ...siesa, relectura: "no_aparece" } };
   }
 
   /** `actual` = fila de fruver_operaciones ya leída y con la versión revisada por la ruta. */
